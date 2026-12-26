@@ -13,7 +13,27 @@ func emit(_ object: [String: Any]) {
     FileHandle.standardOutput.write(data)
 }
 
+// An armed tap that has never received audio needs no reset. Once Core
+// Audio starts delivering buffers it can hold an idle-sleep assertion even
+// after playback ends. Use monotonic time so a stalled callback also expires.
+struct TapIdleTimer {
+    private var lastActive: TimeInterval?
+
+    mutating func observe(_ levels: [Float], at now: TimeInterval) {
+        if lastActive == nil || levels.contains(where: { $0 > 0 }) {
+            lastActive = now
+        }
+    }
+
+    func expired(at now: TimeInterval) -> Bool {
+        guard let lastActive else { return false }
+        return now - lastActive >= 30
+    }
+}
+
 final class Spectrum {
+    // Read and write only on the analysis queue.
+    private(set) var idle = TapIdleTimer()
     private var window = [Float](repeating: 0, count: size)
     private let fft = vDSP_create_fftsetup(11, FFTRadix(kFFTRadix2))!
     private let edges: [Int]
@@ -35,7 +55,9 @@ final class Spectrum {
         cursor += 1
         if cursor == size {
             cursor = 0
-            emit(["levels": analyze(samples)])
+            let levels = analyze(samples)
+            idle.observe(levels, at: ProcessInfo.processInfo.systemUptime)
+            emit(["levels": levels])
         }
     }
 
@@ -142,6 +164,10 @@ func capture() throws -> Bool {
         let result = poll(&input, 1, 750)
         if result == -1 && errno == EINTR { continue }
         if result != 0 { return false }
+        let silent = queue.sync {
+            spectrum.idle.expired(at: ProcessInfo.processInfo.systemUptime)
+        }
+        if silent { return true }
         if try defaultOutput() != output { return true }
         var current = AudioStreamBasicDescription()
         let status = AudioObjectGetPropertyData(tap, &address, 0, nil, &bytes, &current)
@@ -155,6 +181,20 @@ if CommandLine.arguments.dropFirst() == ["--self-test"] {
         let input = (0..<size).map { Float(850.0/32768 * sin(Double($0 * hz) * 2 * .pi / 48000)) }
         emit(["hz": hz, "levels": analyzer.analyze(input)])
     }
+} else if CommandLine.arguments.dropFirst() == ["--idle-self-test"] {
+    var timer = TapIdleTimer()
+    let silence = [Float](repeating: 0, count: bandCount)
+    let waiting = timer.expired(at: 120)
+    timer.observe(silence, at: 121)
+    timer.observe(silence, at: 150)
+    let quiet = timer.expired(at: 151)
+    timer = TapIdleTimer()
+    timer.observe([1], at: 200)
+    timer.observe(silence, at: 229)
+    timer.observe([0.01], at: 229.5)
+    timer.observe(silence, at: 230)
+    emit(["waiting": waiting, "quiet": quiet, "before": timer.expired(at: 259.49),
+          "after": timer.expired(at: 259.5), "rearmed": TapIdleTimer().expired(at: 300)])
 } else {
     do {
         guard #available(macOS 14.2, *) else { throw Failure.unsupported }

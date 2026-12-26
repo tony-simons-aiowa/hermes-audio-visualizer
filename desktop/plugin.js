@@ -16,9 +16,13 @@ const issues = {
 // One producer per Desktop window. Never keep capture alive for a hidden chat.
 function createFeed(ctx, status) {
   const listeners = new Set()
+  // A reconnect can emit ready (and even a frame) before the helper exits
+  // again. Show each distinct warning once while this feed is subscribed.
+  const warned = new Set()
   let disconnect, stale, deadline, sequence = 0
   const publish = frame => listeners.forEach(listener => listener(frame))
   function stop() {
+    warned.clear()
     sequence++
     clearTimeout(stale)
     clearTimeout(deadline)
@@ -32,7 +36,10 @@ function createFeed(ctx, status) {
     // profile. A silent tap and a missing route both leave the preference alone.
     const warn = code => {
       const message = issues[code] || issues.start
-      if (status.get() !== message) host.notify({ kind: 'warning', message })
+      if (!warned.has(message)) {
+        warned.add(message)
+        host.notify({ kind: 'warning', message })
+      }
       status.set(message)
     }
     deadline = setTimeout(() => {

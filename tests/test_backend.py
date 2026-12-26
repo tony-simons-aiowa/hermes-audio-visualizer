@@ -136,6 +136,13 @@ class TestSpectrum(unittest.TestCase):
         self.assertTrue(new.is_file())
         self.assertEqual(new, asyncio.run(api._build()))
 
+    def test_idle_reset_only_after_thirty_seconds_without_signal(self):
+        binary = asyncio.run(api._build())
+        result = subprocess.check_output([str(binary), '--idle-self-test'])
+        self.assertEqual(json.loads(result), {
+            'waiting': False, 'quiet': True, 'before': False, 'after': True, 'rearmed': False
+        })
+
     def test_tones_without_capture(self):
         binary = asyncio.run(api._build())
         rows = [json.loads(line) for line in subprocess.check_output([str(binary), '--self-test']).splitlines()]

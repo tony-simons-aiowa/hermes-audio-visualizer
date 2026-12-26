@@ -19,6 +19,8 @@ Use the local macOS version of Hermes Desktop 1.1.1 or later, macOS 14.2 or late
 
 Silence is normal. The bars return to their resting widths until playback resumes. A temporary connection loss leaves your preference intact. Returning to a supported chat reconnects the rail.
 
+**Idle sleep.** Once playback starts, Core Audio can keep your Mac awake. After about 30 seconds with no visible signal, the helper releases its tap and arms a fresh one for the next sound. A tap still waiting for its first audio stays idle. An app that keeps its output stream open can immediately reactivate the tap, even if it sounds quiet. To stop the visualizer completely, turn it off or leave the chat.
+
 If the bars stay still during playback, check Reduce Motion and **System Settings → Privacy & Security → Screen & System Audio Recording**. The visualizer reports explicit permission errors. If macOS supplies silence instead, the plugin cannot tell it apart from quiet playback. After granting access, toggle the visualizer off and on. Restart Hermes if macOS asks.
 
 The helper checks for a change to the default output or tap sample rate every 750 ms and rebuilds the tap when either changes. If the new device is unavailable, select a working output and toggle the visualizer off and on.

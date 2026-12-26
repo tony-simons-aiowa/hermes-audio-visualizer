@@ -151,7 +151,16 @@ try {
   await page.clock.runFor(31000)
   await check(4,1)
   assert.deepEqual(await page.evaluate(()=>notices),[])
+  await page.evaluate(()=>{
+    for (let i=0;i<5;i++) {
+      meter({ready:true})
+      meter({levels:Array(24).fill(.3)})
+      meter({error:'start'})
+    }
+  })
+  assert.equal(await page.evaluate(()=>notices.length),1)
   await page.evaluate(()=>meter({error:'permission'}))
+  assert.equal(await page.evaluate(()=>notices.length),2)
   await check(4,0)
   assert.match(await page.evaluate(()=>notices.at(-1)),/system audio recording/)
   assert.equal(await page.evaluate(()=>prefs.get('enabled')),true)
@@ -159,8 +168,10 @@ try {
   await check(0,0)
   await toggle()
   await check(4,1)
+  await page.evaluate(()=>meter({error:'start'}))
+  assert.equal(await page.evaluate(()=>notices.length),3)
   await page.evaluate(()=>dispose())
   await check(4,0)
   assert.deepEqual(errors,[])
-  console.log('PASS: silence, 20s gaps, history recovery, typed turns, grouping, hover, Reduce Motion, 120/300 turns, permission, disposal')
+  console.log('PASS: silence, 20s gaps, history recovery, typed turns, grouping, hover, Reduce Motion, 120/300 turns, permission, repeated failures, disposal')
 } finally { await browser.close() }
