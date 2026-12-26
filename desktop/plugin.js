@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx } from 'react/jsx-runtime'
 
 const id = 'audio-visualizer'
-const scope = "Works in your default agent's chats."
+const scope = "Works only in chats with Hermes' original default profile, even if you've set another agent as your default."
 const issues = {
   permission: 'Allow system audio recording for Hermes in macOS System Settings, then toggle Audio visualizer back on.',
   compiler: 'Install the Xcode Command Line Tools to build the local audio helper, then try again.',

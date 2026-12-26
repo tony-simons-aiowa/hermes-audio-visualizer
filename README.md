@@ -2,7 +2,7 @@
 
 # Audio Visualizer for Hermes Desktop
 
-**Works in your default agent's chats.** Open a chat on this Mac with the local default agent. Secondary agents and remote machines do not show the rail. Installing the plugin on another agent does not enable audio there.
+**Works only in chats with Hermes' original `default` profile, even if you've set another agent as your default.** Secondary agents and remote machines do not show the rail. Installing the plugin on another agent does not enable audio there.
 
 Play something on your Mac and watch the small bars beside your conversation move with it. The rail appears after four user messages. Hover over a bar to expand it and its neighbors.
 
@@ -14,10 +14,10 @@ Play something on your Mac and watch the small bars beside your conversation mov
 
 Use the local macOS version of Hermes Desktop 1.1.1 or later, macOS 14.2 or later, and the Xcode Command Line Tools. Check that `xcrun --find swiftc` finds a compiler. The primary agent must run plugins in process because the isolated plugin host cannot stream WebSockets.
 
-1. Install the package in your local default Hermes profile. For a local source checkout, copy the package to the profile’s `plugins/audio-visualizer` folder.
+1. Install the package in Hermes' original `default` profile on this Mac. For a local source checkout, copy the package to the profile’s `plugins/audio-visualizer` folder.
 2. Run `hermes plugins enable audio-visualizer` and restart the local gateway if requested. In **Hermes Market → Installed → Audio Visualizer**, turn on **Desktop**.
 3. Click the gear beside the plugin name to open **Settings → Plugins → Audio Visualizer**. Turn on **Audio visualizer**. The switch starts off.
-4. Open a default-agent chat with a docked composer and at least four user messages. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
+4. In the original `default` profile, open a chat with a docked composer and at least four user messages. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
 
 The bars appear when the local audio helper is ready. They stay hidden when Reduce Motion is on, the window is hidden or the helper reports an error. Silence is normal. The bars return to their resting widths until playback resumes. A temporary connection loss leaves your preference intact. Returning to a supported chat reconnects the rail.
 

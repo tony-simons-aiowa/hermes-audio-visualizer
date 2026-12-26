@@ -86,7 +86,7 @@ try {
   await toggle()
   await page.waitForTimeout(80)
   await check(0,0)
-  assert.match(await page.locator('button').innerText(), /Works in your default agent's chats/)
+  assert.match(await page.locator('button').innerText(), /Works only in chats with Hermes' original default profile, even if you've set another agent as your default\./)
   const owner = (connectionId,profile) => page.evaluate(([connectionId,profile])=>{
     route.focusedSessionOwner.set({connectionId,profile})
   },[connectionId,profile])
