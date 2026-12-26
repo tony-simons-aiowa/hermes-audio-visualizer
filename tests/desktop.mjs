@@ -10,10 +10,10 @@ const bundle = await build({
     import { jsx } from 'react/jsx-runtime'
     import { createRoot } from 'react-dom/client'
     import { useSyncExternalStore } from 'react'
-    window.turns = 3
+    window.turns = window.saved ? 4 : 3
     window.opened = 0
     window.notices = []
-    const prefs = window.prefs = new Map()
+    const prefs = window.prefs = new Map(Object.entries(window.saved || {}))
     let Overlay, Settings
     plugin.register({
       storage: {get: (key, fallback) => prefs.get(key) ?? fallback, set: (k,v) => prefs.set(k,v)},
@@ -51,7 +51,9 @@ const bundle = await build({
         return {get:()=>value, set:v=>{value=v;subs.forEach(f=>f())},subscribe:f=>{subs.add(f);return()=>subs.delete(f)}}
       }
       export const useValue = atom => useSyncExternalStore(atom.subscribe,atom.get)
-      export const ToggleRow = props => jsx('button',{onClick:()=>props.onChange(!props.checked),children:props.description})
+      window.mode = atom('dark')
+      export const useTheme = () => ({resolvedMode:'dark',renderedMode:useValue(mode)})
+      export const ToggleRow = props => jsx('button',{role:'switch',onClick:()=>props.onChange(!props.checked),children:props.description})
       window.historyReads=0
       window.route={
         focusedSessionOwner:atom({connectionId:'local',profile:'default'}),
@@ -64,7 +66,7 @@ const bundle = await build({
         return {messages:window.rows || Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user',text:'Message'}))}
       }}
       const onActivity = fn => { window.activity=fn; return ()=>{window.activity=null} }
-      export const useChatOverlay=()=>({width:780,height:520,composer:{top:460},
+      export const useChatOverlay=()=>({width:780,height:520,composer:{top:window.composerTop ?? 460},scrolledUp:!!window.scrolledUp,
         focused:true,busy:!!window.busy,sessionId:window.sessionId,onActivity})
     `}))
   }}], bundle:true,write:false,nodePaths:[resolve('work/node_modules')],define:{'process.env.NODE_ENV':'"production"'}
@@ -80,13 +82,13 @@ try {
   const check = async (expected, active) => page.waitForFunction(([n,streams]) =>
     document.querySelectorAll('#mount span').length===n && opened===streams,[expected,active],{timeout:2000})
   const change = (n,id)=>page.evaluate(([n,id])=>{turns=n;render(id)},[n,id])
-  const toggle = ()=>page.locator('button').evaluate(b=>b.click())
+  const toggle = ()=>page.getByRole('switch').evaluate(b=>b.click())
   const widths = ()=>page.locator('#mount span').evaluateAll(nodes=>nodes.map(n=>Math.round(n.getBoundingClientRect().width)))
   await check(0,0)
   await toggle()
   await page.waitForTimeout(80)
   await check(0,0)
-  assert.match(await page.locator('button').innerText(), /Works only in chats with Hermes' original default profile, even if you've set another agent as your default\./)
+  assert.match(await page.getByRole('switch').innerText(), /Works only in chats with Hermes' original default profile, even if you've set another agent as your default\./)
   const owner = (connectionId,profile) => page.evaluate(([connectionId,profile])=>{
     route.focusedSessionOwner.set({connectionId,profile})
   },[connectionId,profile])
@@ -133,6 +135,150 @@ try {
   await page.evaluate(()=>activity({type:'pointer',x:19,y:115}))
   assert.deepEqual((await widths()).slice(0,4),[26,20,14,10])
   await page.evaluate(()=>activity({type:'leave'}))
+  // Appearance is independent of capture. Only input packets advance motion.
+  const style = name => page.getByRole('button',{name,exact:true})
+  const select = name => style(name).evaluate(button=>button.click())
+  const field = name => page.getByLabel(name,{exact:true})
+  const setHex = async (name,value)=>{
+    await field(name+' hex').fill(value)
+    await field(name+' hex').press('Enter')
+  }
+  const row = page.locator('#mount span').first()
+  const assertPitch = async () => {
+    const pitch = await page.locator('#mount span').evaluateAll(nodes =>
+      nodes[1].getBoundingClientRect().top - nodes[0].getBoundingClientRect().top)
+    assert.equal(pitch,10)
+  }
+  const part = i => row.locator('i').nth(i)
+  const css = (loc,key) => loc.evaluate((node,key)=>getComputedStyle(node)[key],key)
+  const layout = async (top,scrolledUp,n=24) => {
+    await page.evaluate(([top,up])=>{
+      window.composerTop=top
+      window.scrolledUp=up
+      render(sessionId)
+    },[top,scrolledUp])
+    await page.waitForFunction(([top,n])=>{
+      const rail=document.querySelector('#mount > div')
+      return rail.children.length===n && rail.offsetTop===Math.round((top-10*n)/2)
+    },[top,n],{timeout:1000})
+  }
+  const frame = value => page.evaluate(v=>meter({levels:Array(24).fill(v)}),value)
+  assert.deepEqual(await page.getByRole('group',{name:'Bar style'}).getByRole('button').allTextContents(),
+    ['Classic','Pearl','Peak','Ember'])
+  assert.equal(await style('Classic').getAttribute('aria-pressed'),'true')
+  await page.evaluate(()=>{window.originalMeter=meter})
+  await assertPitch()
+  await setHex('Bars','#10C0FF')
+  await setHex('Highlight','ff1122')
+  await page.waitForTimeout(120)
+  assert.equal(await css(row,'color'),'rgb(16, 192, 255)')
+  assert.equal(await css(page.locator('#mount span').last(),'color'),'rgb(255, 17, 34)')
+  await page.evaluate(()=>meter({ready:true}))
+  await select('Pearl')
+  await assertPitch()
+  // Single-palette skin paints light while the Desktop preference stays dark.
+  await page.evaluate(()=>mode.set('light'))
+  assert.equal(await field('Bars hex').inputValue(),'#2b4a6d')
+  assert.equal(await css(part(0),'backgroundColor'),'rgb(43, 74, 109)')
+  await page.evaluate(()=>mode.set('dark'))
+  assert.equal(await css(part(0),'backgroundColor'),'rgb(214, 232, 255)')
+  await frame(0)
+  await frame(1)
+  assert.equal(await css(part(0),'height'),'3px')
+  assert.ok(Math.abs(parseFloat(await css(part(0),'width'))-19.6)<.1)
+  await frame(0)
+  const decay=await css(part(0),'width')
+  assert.ok(parseFloat(decay)>14 && parseFloat(decay)<16)
+  await page.evaluate(()=>activity({type:'pointer',x:19,y:115}))
+  assert.equal(await css(part(0),'width'),'26px')
+  await page.evaluate(()=>activity({type:'leave'}))
+  assert.equal(await css(part(0),'width'),decay)
+  await layout(440,false)
+  assert.equal(await css(part(0),'width'),decay)
+  await layout(440,true)
+  await page.waitForFunction(()=>Number(document.querySelector('#mount span:last-child').style.opacity)<.8)
+  assert.equal(await css(part(0),'width'),decay)
+  await layout(236,true,22)
+  assert.equal(await css(part(0),'width'),decay)
+  await layout(460,false)
+  assert.equal(await css(part(0),'width'),decay)
+  await field('Bars color').fill('#01acfe')
+  assert.equal(await css(part(0),'backgroundColor'),'rgb(1, 172, 254)')
+  await select('Peak')
+  await assertPitch()
+  await setHex('Start','#ffaa00')
+  await setHex('End','ee3399')
+  await setHex('Dots','#00ffee')
+  assert.match(await css(part(0),'backgroundImage'),/255, 170, 0.*238, 51, 153/)
+  assert.equal(await css(part(1),'backgroundColor'),'rgb(0, 255, 238)')
+  await frame(1)
+  await frame(0)
+  assert.equal(await css(part(0),'width'),'4px')
+  assert.equal(await css(part(1),'left'),'23px')
+  await layout(440,false)
+  assert.equal(await css(part(1),'left'),'23px')
+  await layout(440,true)
+  await page.waitForFunction(()=>document.querySelector('#mount span:last-child i:first-child').style.opacity==='0.42')
+  // No extra decay on redraw, and the first frame's hold age must survive.
+  await frame(0)
+  await frame(0)
+  assert.equal(await css(part(1),'left'),'23px')
+  await frame(0)
+  const falling=await css(part(1),'left')
+  assert.ok(parseFloat(falling)<23 && parseFloat(falling)>21)
+  await layout(236,true,22)
+  assert.equal(await css(part(1),'left'),falling)
+  await layout(460,false)
+  assert.equal(await css(part(1),'left'),falling)
+  assert.ok(parseFloat(await css(part(1),'left'))<23)
+  await page.clock.fastForward(300)
+  assert.equal(await css(part(1),'left'),'5.5px')
+  await select('Ember')
+  await assertPitch()
+  await setHex('Bars','#123456')
+  await setHex('Highs','#fff000')
+  await frame(1)
+  assert.equal(await row.locator('i').count(),8)
+  assert.equal(await css(part(0),'backgroundColor'),'rgb(18, 52, 86)')
+  assert.equal(await css(part(7),'backgroundColor'),'rgb(255, 240, 0)')
+  assert.equal(await css(part(7),'opacity'),'1')
+  await frame(0)
+  assert.equal(await css(part(7),'opacity'),'0.075')
+  await setHex('Highs','oops')
+  assert.equal(await field('Highs hex').inputValue(),'#fff000')
+  await select('Reset colors')
+  assert.equal(await field('Bars hex').inputValue(),'#ff873e')
+  await page.evaluate(()=>mode.set('light'))
+  assert.equal(await field('Bars hex').inputValue(),'#c54a09')
+  await select('Classic')
+  assert.equal(await field('Bars hex').inputValue(),'#10c0ff')
+  await select('Pearl')
+  assert.equal(await field('Bars hex').inputValue(),'#01acfe')
+  await select('Peak')
+  assert.equal(await field('Dots hex').inputValue(),'#00ffee')
+  assert.equal(await page.evaluate(()=>originalMeter===meter && opened===1),true)
+  // Re-register with a fresh SDK and the serialized values from the first run.
+  const saved = await page.evaluate(()=>Object.fromEntries(prefs))
+  const reload = async values=>{
+    const next = await browser.newPage()
+    try {
+      await next.setContent('<div id="mount"></div><div id="settings"></div>')
+      await next.evaluate(data=>window.saved=data,values)
+      await next.addScriptTag({content:bundle.outputFiles[0].text})
+      await next.waitForSelector('#mount span',{timeout:2500})
+      return await next.evaluate(()=>[document.querySelector('button[aria-pressed=true]').innerText,
+        [...document.querySelectorAll('input[type=text]')].map(el=>el.value)])
+    } finally { await next.close() }
+  }
+  assert.equal(saved.appearance.colors.Classic.Bars,'#10c0ff')
+  assert.ok(!('Current' in saved.appearance.colors))
+  assert.deepEqual(await reload({enabled:true,appearance:{style:'Current',colors:{Current:{Bars:'#55ccff'}}}}),['Classic',['#55ccff','']])
+  assert.deepEqual(await reload(saved),['Peak',['#ffaa00','#ee3399','#00ffee']])
+  assert.deepEqual(await reload({enabled:true,appearance:{style:'constructor',colors:{Classic:{Bars:'url(bad)'}}}}),['Classic',['','']])
+  await select('Classic')
+  await select('Reset colors')
+  await page.evaluate(()=>mode.set('dark'))
+  console.log('PASS: custom skin, composer resize, scroll, held peaks, Classic migration, style previews, live switching, colors, hex validation, reset, themes, persistence, motion and stale frames')
   await page.emulateMedia({reducedMotion:'reduce'})
   await check(0,0)
   await page.emulateMedia({reducedMotion:'no-preference'})
@@ -140,6 +286,12 @@ try {
   await toggle()
   await check(0,0)
   await change(120,'four')
+  await select('Peak')
+  await setHex('Dots','#ddee11')
+  await check(0,0)
+  assert.equal(await page.evaluate(()=>prefs.get('enabled')),false)
+  await select('Reset colors')
+  await select('Classic')
   await toggle()
   await check(36,1)
   await page.evaluate(()=>meter({ready:true}))
