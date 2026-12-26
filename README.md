@@ -1,3 +1,5 @@
+![Audio Visualizer — Watch your audio move.](docs/banner.png)
+
 # Audio Visualizer for Hermes Desktop
 
 Play something on your Mac and watch the small bars beside your conversation move with it. Each user message adds a bar. Hover over a bar to expand it and its neighbors.
