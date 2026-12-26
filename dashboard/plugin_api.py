@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -30,7 +31,11 @@ async def _build():
     global _build_dir
     async with _build_lock:
         if _build_dir is not None:
-            return Path(_build_dir.name) / "Spectrum"
+            cached = Path(_build_dir.name) / "Spectrum"
+            if cached.is_file() and not cached.is_symlink() and os.access(cached, os.X_OK):
+                return cached
+            _build_dir.cleanup()
+            _build_dir = None
         directory = tempfile.TemporaryDirectory(prefix="hermes-audio-")
         source = Path(__file__).resolve().with_name("Spectrum.swift")
         target = Path(directory.name) / "Spectrum"
@@ -54,6 +59,8 @@ async def _build():
 
 def _frame(line):
     packet = json.loads(line)
+    if not isinstance(packet, dict):
+        raise ValueError("Expected an object")
     if packet.get("ready") is True:
         return {"ready": True}
     if packet.get("error") in ("permission", "unsupported", "device", "format", "start"):
@@ -70,26 +77,37 @@ async def _send_levels(ws):
     if sys.platform != "darwin":
         await ws.send_json({"error": "unsupported"})
         return
+    for attempt in range(2):
+        try:
+            binary = await _build()
+        except (OSError, asyncio.TimeoutError):
+            await ws.send_json({"error": "compiler"})
+            return
+        try:
+            capture = await asyncio.create_subprocess_exec(
+                str(binary), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=8192,
+            )
+            break
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and attempt == 0:
+                continue  # Temporary cleanup between checking the cache and exec.
+            await ws.send_json({"error": "start"})
+            return
     try:
-        binary = await _build()
-        capture = await asyncio.create_subprocess_exec(
-            str(binary), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=8192,
-        )
-    except (OSError, asyncio.TimeoutError):
-        await ws.send_json({"error": "compiler"})
-        return
-    try:
-        first = True
+        ready = False
         while True:
-            line = await asyncio.wait_for(capture.stdout.readline(), 60 if first else 5)
+            # Tap auto-start can wait indefinitely for playback. After the
+            # handshake, EOF or the socket reader ends the wait, never silence.
+            read = capture.stdout.readline()
+            line = await read if ready else await asyncio.wait_for(read, 60)
             if not line:
                 raise ValueError("Capture stopped")
             frame = _frame(line)
             await ws.send_json(frame)
             if "error" in frame:
                 break
-            first = False
+            ready = True
     except (ValueError, asyncio.TimeoutError):
         await ws.send_json({"error": "start"})
     finally:

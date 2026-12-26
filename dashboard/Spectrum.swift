@@ -63,22 +63,39 @@ final class Spectrum {
 
 enum Failure: String, Error { case permission, format, device, start, unsupported }
 
+func check(_ status: OSStatus, _ failure: Failure) throws {
+    if status == kAudioDevicePermissionsError { throw Failure.permission }
+    if status != noErr { throw failure }
+}
+
+func defaultOutput() throws -> AudioObjectID {
+    var property = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var output = AudioObjectID(0)
+    var bytes = UInt32(MemoryLayout.size(ofValue: output))
+    try check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+        &property, 0, nil, &bytes, &output), .device)
+    return output
+}
+
 @available(macOS 14.2, *)
-func capture() throws {
+func capture() throws -> Bool {
+    let output = try defaultOutput()
+    guard output != kAudioObjectUnknown else { throw Failure.device }
     let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
     description.name = "Hermes Audio Visualizer"
     description.isPrivate = true
     description.muteBehavior = .unmuted
     var tap = AudioObjectID(0)
-    guard AudioHardwareCreateProcessTap(description, &tap) == noErr else { throw Failure.permission }
+    try check(AudioHardwareCreateProcessTap(description, &tap), .start)
     defer { AudioHardwareDestroyProcessTap(tap) }
 
     var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
         mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     var format = AudioStreamBasicDescription()
     var bytes = UInt32(MemoryLayout.size(ofValue: format))
-    guard AudioObjectGetPropertyData(tap, &address, 0, nil, &bytes, &format) == noErr,
-          format.mSampleRate > 0, format.mFormatID == kAudioFormatLinearPCM,
+    try check(AudioObjectGetPropertyData(tap, &address, 0, nil, &bytes, &format), .format)
+    guard format.mSampleRate > 0, format.mFormatID == kAudioFormatLinearPCM,
           format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
           format.mBitsPerChannel == 32 else { throw Failure.format }
 
@@ -90,9 +107,7 @@ func capture() throws {
         kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]]
     ]
     var device = AudioObjectID(0)
-    guard AudioHardwareCreateAggregateDevice(properties as CFDictionary, &device) == noErr else {
-        throw Failure.device
-    }
+    try check(AudioHardwareCreateAggregateDevice(properties as CFDictionary, &device), .device)
     defer { AudioHardwareDestroyAggregateDevice(device) }
     let spectrum = Spectrum(rate: format.mSampleRate)
     let queue = DispatchQueue(label: "audio.visualizer.analysis", qos: .userInitiated)
@@ -113,13 +128,25 @@ func capture() throws {
             }
         }
     }
-    guard result == noErr, let proc else { throw Failure.start }
+    try check(result, .start)
+    guard let proc else { throw Failure.start }
     defer { AudioDeviceDestroyIOProcID(device, proc) }
-    guard AudioDeviceStart(device, proc) == noErr else { throw Failure.start }
+    try check(AudioDeviceStart(device, proc), .start)
     defer { AudioDeviceStop(device, proc) }
     emit(["ready": true])
-    // EOF also stops the tap if the gateway exits unexpectedly.
-    _ = readLine()
+    // Poll outside the real-time callback, even when no samples arrive.
+    // EOF stops capture immediately. Rebuild the entire tap on route changes
+    // so the analyzer uses the new device's actual sample rate.
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    while true {
+        let result = poll(&input, 1, 750)
+        if result == -1 && errno == EINTR { continue }
+        if result != 0 { return false }
+        if try defaultOutput() != output { return true }
+        var current = AudioStreamBasicDescription()
+        let status = AudioObjectGetPropertyData(tap, &address, 0, nil, &bytes, &current)
+        if status != noErr || current.mSampleRate != format.mSampleRate { return true }
+    }
 }
 
 if CommandLine.arguments.dropFirst() == ["--self-test"] {
@@ -131,7 +158,10 @@ if CommandLine.arguments.dropFirst() == ["--self-test"] {
 } else {
     do {
         guard #available(macOS 14.2, *) else { throw Failure.unsupported }
-        try capture()
+        while try capture() {
+            // Allow the new device to settle before creating its tap.
+            usleep(300_000)
+        }
     } catch {
         emit(["error": (error as? Failure)?.rawValue ?? "start"])
         exit(1)

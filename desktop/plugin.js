@@ -8,11 +8,13 @@ const issues = {
   compiler: 'Install the Xcode Command Line Tools to build the local audio helper, then try again.',
   unsupported: 'Audio visualizer requires a local Mac running macOS 14.2 or later.',
   connection: 'Check that Audio Visualizer is enabled for the local Hermes agent and restart its gateway.',
+  device: 'Couldn’t connect to the audio output. Check the selected device.',
+  format: 'Audio visualizer needs a floating-point PCM output. Check the audio device format.',
   start: 'Couldn’t start the visualizer. Check System Audio Recording permission and your output device.'
 }
 
 // One producer per Desktop window. Never keep capture alive for a hidden chat.
-function createFeed(ctx, enabled) {
+function createFeed(ctx, status) {
   const listeners = new Set()
   let disconnect, stale, deadline, sequence = 0
   const publish = frame => listeners.forEach(listener => listener(frame))
@@ -26,28 +28,50 @@ function createFeed(ctx, enabled) {
   }
   function start() {
     const generation = ++sequence
-    const fail = code => {
-      if (sequence !== generation) return
-      stop()
-      enabled.set(false)
-      ctx.storage.set('enabled', false)
-      host.notify({ kind: 'warning', message: issues[code] || issues.start })
+    // Hermes owns socket reconnection and switches routes with the active
+    // profile. A silent tap and a missing route both leave the preference alone.
+    const warn = code => {
+      const message = issues[code] || issues.start
+      if (status.get() !== message) host.notify({ kind: 'warning', message })
+      status.set(message)
     }
-    deadline = setTimeout(() => fail('connection'), 90000)
+    deadline = setTimeout(() => {
+      if (sequence === generation) status.set(issues.connection)
+    }, 90000)
     try {
       disconnect = ctx.socket('/spectrum', packet => {
         if (sequence !== generation) return
-        if (packet?.error) return fail(packet.error)
+        if (packet?.error) {
+          clearTimeout(deadline)
+          clearTimeout(stale)
+          publish(null)
+          warn(packet.error)
+          // Explicit errors end the helper. Avoid repeated permission prompts.
+          if (['permission', 'compiler', 'unsupported'].includes(packet.error)) {
+            disconnect?.()
+            disconnect = undefined
+          }
+          return
+        }
+        if (packet?.ready === true) {
+          clearTimeout(deadline)
+          status.set(null)
+          return
+        }
         const levels = packet?.levels
         if (!Array.isArray(levels) || levels.length !== 24 ||
             !levels.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return
         clearTimeout(deadline)
         clearTimeout(stale)
+        if (status.get()) status.set(null)
         publish(levels)
         stale = setTimeout(() => publish(null), 250)
-        deadline = setTimeout(() => fail('connection'), 15000)
       })
-    } catch { fail('connection') }
+    } catch {
+      clearTimeout(deadline)
+      warn('connection')
+      deadline = setTimeout(() => { if (sequence === generation) start() }, 15000)
+    }
   }
   ctx.onDispose(() => { listeners.clear(); stop() })
   return listener => {
@@ -60,26 +84,32 @@ function createFeed(ctx, enabled) {
   }
 }
 
+// Timeline events can have role=user too. Older gateways left some
+// machine-generated notices untyped.
+function userTurn(row) {
+  if (row.role !== 'user') return false
+  if (row.display_kind) return ['skill_invocation', 'steer'].includes(row.display_kind)
+  const text = typeof row.text === 'string' ? row.text.trimStart() : ''
+  return text.length > 0 && !/^(?:\[(?:System:|CONTEXT|PRIOR CONTEXT|IMPORTANT: (?:Background|Shell hook wake)|ASYNC DELEGATION|Background process \S+ heartbeat #|Your active task list|Planning state preserved)|Cronjob Response:)/.test(text)
+}
+
 function useTurns(sessionId, busy) {
   const [result, update] = useState(null)
   useEffect(() => {
     if (!sessionId) { update(null); return }
     let live = true, retry
     // Count only. No message content is retained or sent to the analyzer.
-    async function refresh(remaining) {
+    async function refresh(delay) {
       try {
         const history = await host.request('session.history', { session_id: sessionId })
         if (!live) return
-        const rows = history.messages
-        let count = 0
-        for (const row of rows) if (row.role === 'user') count++
-        if (busy && rows.at(-1)?.role !== 'user' && !rows.some(r => r.streaming)) count++
+        const count = history.messages.reduce((n, row) => n + Number(userTurn(row)), 0)
         update({ sessionId, count })
       } catch {
-        if (live && remaining) retry = setTimeout(() => refresh(remaining - 1), 1200)
+        if (live) retry = setTimeout(() => refresh(Math.min(delay * 2, 30000)), delay)
       }
     }
-    refresh(2)
+    refresh(1200)
     return () => { live = false; clearTimeout(retry) }
   }, [sessionId, busy])
   return result?.sessionId === sessionId ? result.count : 0
@@ -124,10 +154,9 @@ function Rail({ chat, count, subscribe }) {
     let hover = -1
     function paint() {
       for (let j = 0; j < nodes.length; j++) {
-        const index = count - nodes.length + j
         const distance = hover < 0 ? Infinity : Math.abs(hover - j)
-        const active = hover < 0 && index === count - 1 && !chat.scrolledUp
-        const progress = [1, .7, .4, .2][distance] ?? strength(last.current, index, count)
+        const active = hover < 0 && j === nodes.length - 1 && !chat.scrolledUp
+        const progress = [1, .7, .4, .2][distance] ?? strength(last.current, j, nodes.length)
         const style = nodes[j].style
         style.transform = 'scaleX(' + ((6 + 20 * progress) / 26) + ')'
         style.color = active || distance === 0 ? 'var(--ui-text-primary, currentColor)' : 'var(--ui-text-secondary, currentColor)'
@@ -168,14 +197,15 @@ export default {
   id, name: 'Audio Visualizer',
   register(ctx) {
     const enabled = atom(ctx.storage.get('enabled', false) === true)
-    const subscribe = createFeed(ctx, enabled)
+    const status = atom(null)
+    const subscribe = createFeed(ctx, status)
     ctx.registerSettingsPage({
       id: 'settings', title: 'Audio Visualizer', icon: 'pulse',
       render: function Settings() {
         return jsx(ToggleRow, {
           label: 'Audio visualizer', checked: useValue(enabled),
-          description: 'Animate conversation rails with system audio. Audio is processed on your device, never saved or uploaded.',
-          onChange: on => { ctx.storage.set('enabled', on); enabled.set(on) }
+          description: useValue(status) || 'After four user messages, bars move with local playback. If they stay still while audio plays, check Reduce Motion and System Audio Recording permission. Audio is never saved or uploaded.',
+          onChange: on => { status.set(null); ctx.storage.set('enabled', on); enabled.set(on) }
         })
       }
     })

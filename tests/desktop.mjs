@@ -13,7 +13,7 @@ const bundle = await build({
     window.turns = 3
     window.opened = 0
     window.notices = []
-    const prefs = new Map()
+    const prefs = window.prefs = new Map()
     let Overlay, Settings
     plugin.register({
       storage: {get: (key, fallback) => prefs.get(key) ?? fallback, set: (k,v) => prefs.set(k,v)},
@@ -52,11 +52,12 @@ const bundle = await build({
       export const ToggleRow = props => jsx('button',{onClick:()=>props.onChange(!props.checked),children:props.label})
       export const host = {notify: alert => notices.push(alert.message), request: async (method,args)=>{
         if(method!=='session.history' || !args.session_id) throw Error('Bad request')
-        return {messages:Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user'}))}
+        if (window.offline) throw Error('Offline')
+        return {messages:window.rows || Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user',text:'Message'}))}
       }}
       const onActivity = fn => { window.activity=fn; return ()=>{window.activity=null} }
       export const useChatOverlay=()=>({width:780,height:520,composer:{top:460},
-        busy:false,sessionId:window.sessionId,onActivity})
+        busy:!!window.busy,sessionId:window.sessionId,onActivity})
     `}))
   }}], bundle:true,write:false,nodePaths:[resolve('work/node_modules')],define:{'process.env.NODE_ENV':'"production"'}
 })
@@ -65,20 +66,8 @@ try {
   const page = await browser.newPage({viewport:{width:780,height:520},deviceScaleFactor:2})
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
-  await page.setContent(`<style>
-  body{margin:0;background:#171717;color:#eee;--ui-text-secondary:#aaa;--ui-text-primary:#eee;font:15px/1.55 -apple-system,sans-serif}
-  #mount{position:absolute;inset:0;pointer-events:none}
-  main{width:602px;margin:0 auto;padding:36px 0}
-  p{margin:0 0 24px} .user{background:#2a2a2a;border-radius:18px;padding:10px 16px;width:fit-content;margin-left:auto}
-  strong{font-size:16px} #settings{position:absolute;top:600px}
-  .composer{position:absolute;bottom:14px;border-radius:18px;box-sizing:border-box;border:1px solid #424242;width:602px;padding:12px 16px;color:#aaa}
-  </style><main><p class="user">Where does the first take get loud?</p>
-  <p><strong>At 0:18, just before the second line.</strong> The next peak comes at 0:42.</p>
-  <p class="user">What changes in the second take?</p>
-  <p>The opening stays quiet for four more seconds. The voice comes in closer to the microphone, and the room sounds less prominent.</p>
-  <p class="user">Which one should I keep?</p>
-  <p>I’d keep take two. There’s enough room at the start to fade in, and you can hear the first word clearly.</p>
-  <div class="composer">Message Hermes</div></main><div id="mount"></div><div id="settings"></div>`)
+  await page.clock.install()
+  await page.setContent('<div id="mount"></div><div id="settings"></div>')
   await page.addScriptTag({content:bundle.outputFiles[0].text})
   const check = async (expected, active) => page.waitForFunction(([n,streams]) =>
     document.querySelectorAll('#mount span').length===n && opened===streams,[expected,active],{timeout:2000})
@@ -99,7 +88,6 @@ try {
   await check(24,1)
   const values = [.1,.21,.44,.65,.89,.71,.43,.25,.58,.87,.95,.67,.36,.42,.26,.62,.34,.16,.44,.75,.32,.23,.07,.04]
   await page.evaluate(levels=>meter({levels}),values)
-  if (process.env.SHOT) await page.screenshot({path:'docs/rail.png'})
   await page.evaluate(()=>activity({type:'pointer',x:19,y:115}))
   assert.deepEqual((await widths()).slice(0,4),[26,20,14,10])
   await page.evaluate(()=>activity({type:'leave'}))
@@ -113,9 +101,66 @@ try {
   await change(120,'four')
   await toggle()
   await check(36,1)
-  await page.evaluate(()=>meter({error:'permission'}))
+  await page.evaluate(()=>meter({ready:true}))
+  await page.clock.fastForward(100000)
+  await check(36,1)
+  assert.deepEqual(await page.evaluate(()=>notices),[])
+  for (const count of [120,300]) {
+    await change(count,'chat'+count)
+    await check(36,1)
+    await page.evaluate(levels=>meter({levels}),values)
+    const expanded=await widths()
+    assert.ok(expanded.every(w=>w>6),expanded)
+    await page.evaluate(()=>meter({levels:[1,...Array(23).fill(0)]}))
+    assert.equal((await widths())[0],26)
+    await page.clock.fastForward(20000)
+    await check(36,1)
+    assert.ok((await widths()).every(w=>w===6))
+    await page.evaluate(()=>meter({levels:[...Array(23).fill(0),1]}))
+    assert.equal((await widths()).at(-1),26)
+    assert.equal(await page.evaluate(()=>prefs.get('enabled')),true)
+  }
+  await page.evaluate(()=>{
+    window.rows=[{role:'user',text:'One message'},
+      ...['model_switch','process_complete','async_delegation_complete','auto_continue',
+        'personality_switch','plugin_card'].map(display_kind=>({role:'user',display_kind,text:'Event'})),
+      {role:'user',text:'[IMPORTANT: Background process complete]'},
+      {role:'user',text:'[System: Changed model]'},
+      {role:'assistant',text:'Working'}]
+    window.busy=true
+    render('events')
+  })
   await check(0,0)
+  await page.evaluate(()=>{
+    rows.push({role:'user',display_kind:'steer',text:'One more detail'},
+      {role:'user',display_kind:'skill_invocation',text:'/skill'},
+      {role:'assistant',text:'Done'})
+    render('three-real')
+  })
+  await page.waitForTimeout(80)
+  await check(0,0)
+  await page.evaluate(()=>{
+    rows.push({role:'user',text:'Fourth message'})
+    window.offline=true
+    render('four-real')
+  })
+  await page.waitForTimeout(80)
+  await page.clock.runFor(18000)
+  await check(0,0)
+  await page.evaluate(()=>{window.offline=false})
+  await page.clock.runFor(31000)
+  await check(4,1)
+  assert.deepEqual(await page.evaluate(()=>notices),[])
+  await page.evaluate(()=>meter({error:'permission'}))
+  await check(4,0)
   assert.match(await page.evaluate(()=>notices.at(-1)),/system audio recording/)
+  assert.equal(await page.evaluate(()=>prefs.get('enabled')),true)
+  await toggle()
+  await check(0,0)
+  await toggle()
+  await check(4,1)
+  await page.evaluate(()=>dispose())
+  await check(4,0)
   assert.deepEqual(errors,[])
-  console.log('PASS: threshold, grouping, freshness, hover, reduced motion, toggle, long chat, permission error')
+  console.log('PASS: silence, 20s gaps, history recovery, typed turns, grouping, hover, Reduce Motion, 120/300 turns, permission, disposal')
 } finally { await browser.close() }
