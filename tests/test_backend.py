@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -24,7 +25,7 @@ class TestTransport(unittest.TestCase):
     def test_denied_without_native_grant(self):
         with patch.object(api, '_send_levels') as start:
             with self.assertRaises(WebSocketDisconnect):
-                with self.client.websocket_connect('/spectrum'):
+                with self.client.websocket_connect('/spectrum?local=true', headers={'x-client': 'desktop'}):
                     self.fail("unexpected connection")
             start.assert_not_called()
 
@@ -83,6 +84,42 @@ class TestTransport(unittest.TestCase):
 
 
 class TestStream(unittest.IsolatedAsyncioTestCase):
+    async def test_two_windows_disconnect_independently(self):
+        windows = [AsyncMock(), AsyncMock()]
+        exits = [asyncio.Event(), asyncio.Event()]
+        starts = [asyncio.Event(), asyncio.Event()]
+        ended = [asyncio.Event(), asyncio.Event()]
+        for window, signal in zip(windows, exits):
+            window.client.host = '127.0.0.1'
+            window.headers = {}
+            window.state.native_http_principal = True
+            window.receive = signal.wait
+
+        async def stream(ws):
+            i = windows.index(ws)
+            starts[i].set()
+            try:
+                await asyncio.Future()
+            finally:
+                ended[i].set()
+
+        with patch.object(api, '_send_levels', stream):
+            tasks = [asyncio.create_task(api.spectrum(ws)) for ws in windows]
+            try:
+                await asyncio.wait_for(asyncio.gather(*(e.wait() for e in starts)), 2)
+                exits[0].set()
+                await asyncio.wait_for(tasks[0], 2)
+                self.assertTrue(ended[0].is_set())
+                self.assertFalse(ended[1].is_set())
+                windows[1].close.assert_not_called()
+                exits[1].set()
+                await asyncio.wait_for(tasks[1], 2)
+                self.assertTrue(ended[1].is_set())
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
     async def test_silence_then_playback_and_disconnect(self):
         ws, child = AsyncMock(), AsyncMock()
         child.stdout = asyncio.StreamReader()
@@ -142,6 +179,35 @@ class TestSpectrum(unittest.TestCase):
         self.assertEqual(json.loads(result), {
             'waiting': False, 'quiet': True, 'before': False, 'after': True, 'rearmed': False
         })
+
+    def test_capture_loop_rearms_after_silent_samples(self):
+        # Compile the production analyzer and idle branch with a synthetic
+        # clock and one silent window. Strip device setup and route checks
+        # entirely so this test cannot open an audio tap or await permission.
+        source = Path(api.__file__).with_name('Spectrum.swift').read_text()
+        analyzer = source[:source.index('enum Failure:')]
+        loop = source.split('func capture() throws -> Bool {', 1)[1]
+        loop = loop[loop.index('    var input = pollfd'):loop.index('        if try defaultOutput()')]
+        loop = loop.replace('poll(&input, 1, 750)', 'poll(&input, 0, 0)')
+        harness = analyzer + """
+var clock: TimeInterval = 0
+func exercise() -> Bool {
+    let spectrum = Spectrum(rate: 48000)
+    let queue = DispatchQueue(label: "test.analysis")
+    for _ in 0..<size { spectrum.push(0) }
+    clock = 31
+""" + loop + """
+        return false
+    }
+}
+emit(["rearmed": exercise()])
+"""
+        harness = harness.replace('ProcessInfo.processInfo.systemUptime', 'clock')
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'main.swift'
+            script.write_text(harness)
+            rows = subprocess.check_output(['/usr/bin/swift', str(script)], timeout=45).splitlines()
+        self.assertEqual(json.loads(rows[-1]), {'rearmed': True})
 
     def test_tones_without_capture(self):
         binary = asyncio.run(api._build())

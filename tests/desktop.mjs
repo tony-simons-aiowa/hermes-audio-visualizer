@@ -27,12 +27,14 @@ const bundle = await build({
         if (path !== '/spectrum') throw Error('Bad path')
         window.opened++
         window.meter = callback
+        if (!window.holdReady) callback({ready:true})
         return () => { window.opened--; window.meter = null }
       }
     })
     const root = createRoot(document.getElementById('mount'))
     window.render = (sessionId='one') => {
       window.sessionId = sessionId
+      window.route.focusedSessionId.set(sessionId)
       root.render(jsx(Overlay, {}))
     }
     createRoot(document.getElementById('settings')).render(jsx(Settings, {}))
@@ -49,15 +51,21 @@ const bundle = await build({
         return {get:()=>value, set:v=>{value=v;subs.forEach(f=>f())},subscribe:f=>{subs.add(f);return()=>subs.delete(f)}}
       }
       export const useValue = atom => useSyncExternalStore(atom.subscribe,atom.get)
-      export const ToggleRow = props => jsx('button',{onClick:()=>props.onChange(!props.checked),children:props.label})
-      export const host = {notify: alert => notices.push(alert.message), request: async (method,args)=>{
+      export const ToggleRow = props => jsx('button',{onClick:()=>props.onChange(!props.checked),children:props.description})
+      window.historyReads=0
+      window.route={
+        focusedSessionOwner:atom({connectionId:'local',profile:'default'}),
+        focusedSessionId:atom(null),connectionId:atom('local')
+      }
+      export const host = {state:window.route,notify: alert => notices.push(alert.message), request: async (method,args)=>{
         if(method!=='session.history' || !args.session_id) throw Error('Bad request')
+        window.historyReads++
         if (window.offline) throw Error('Offline')
         return {messages:window.rows || Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user',text:'Message'}))}
       }}
       const onActivity = fn => { window.activity=fn; return ()=>{window.activity=null} }
       export const useChatOverlay=()=>({width:780,height:520,composer:{top:460},
-        busy:!!window.busy,sessionId:window.sessionId,onActivity})
+        focused:true,busy:!!window.busy,sessionId:window.sessionId,onActivity})
     `}))
   }}], bundle:true,write:false,nodePaths:[resolve('work/node_modules')],define:{'process.env.NODE_ENV':'"production"'}
 })
@@ -78,6 +86,40 @@ try {
   await toggle()
   await page.waitForTimeout(80)
   await check(0,0)
+  assert.match(await page.locator('button').innerText(), /Works in your default agent's chats/)
+  const owner = (connectionId,profile) => page.evaluate(([connectionId,profile])=>{
+    route.focusedSessionOwner.set({connectionId,profile})
+  },[connectionId,profile])
+  await page.evaluate(()=>{window.holdReady=true})
+  await change(4,'two')
+  await check(0,1)
+  await page.evaluate(()=>meter({ready:true}))
+  await check(4,1)
+  const before = await page.evaluate(()=>historyReads)
+  await owner('local','secondary')
+  await check(0,0)
+  await change(12,'secondary-chat')
+  await page.clock.fastForward(100000)
+  await check(0,0)
+  assert.equal(await page.evaluate(()=>historyReads),before)
+  assert.deepEqual(await page.evaluate(()=>notices),[])
+  await owner('remote','default')
+  await page.waitForTimeout(50)
+  await check(0,0)
+  assert.equal(await page.evaluate(()=>historyReads),before)
+  await page.evaluate(()=>route.connectionId.set('remote'))
+  await owner('local','default')
+  await page.waitForTimeout(50)
+  await check(0,0)
+  assert.equal(await page.evaluate(()=>historyReads),before)
+  await page.evaluate(()=>{
+    route.focusedSessionId.set('other-tile')
+    route.connectionId.set('local')
+    window.holdReady=false
+  })
+  await page.waitForTimeout(50)
+  await check(0,0)
+  assert.equal(await page.evaluate(()=>historyReads),before)
   await change(4,'two')
   await check(4,1)
   await page.evaluate(()=>meter({levels:[1,...Array(22).fill(0),.5]}))
@@ -92,8 +134,7 @@ try {
   assert.deepEqual((await widths()).slice(0,4),[26,20,14,10])
   await page.evaluate(()=>activity({type:'leave'}))
   await page.emulateMedia({reducedMotion:'reduce'})
-  await check(24,0)
-  assert.ok((await widths()).every(n=>n===6))
+  await check(0,0)
   await page.emulateMedia({reducedMotion:'no-preference'})
   await check(24,1)
   await toggle()
@@ -158,10 +199,11 @@ try {
       meter({error:'start'})
     }
   })
+  await check(0,1)
   assert.equal(await page.evaluate(()=>notices.length),1)
   await page.evaluate(()=>meter({error:'permission'}))
   assert.equal(await page.evaluate(()=>notices.length),2)
-  await check(4,0)
+  await check(0,0)
   assert.match(await page.evaluate(()=>notices.at(-1)),/system audio recording/)
   assert.equal(await page.evaluate(()=>prefs.get('enabled')),true)
   await toggle()
@@ -171,7 +213,7 @@ try {
   await page.evaluate(()=>meter({error:'start'}))
   assert.equal(await page.evaluate(()=>notices.length),3)
   await page.evaluate(()=>dispose())
-  await check(4,0)
+  await check(0,0)
   assert.deepEqual(errors,[])
-  console.log('PASS: silence, 20s gaps, history recovery, typed turns, grouping, hover, Reduce Motion, 120/300 turns, permission, repeated failures, disposal')
+  console.log('PASS: owner, remote, secondary, readiness, silence, 20s gaps, history recovery, typed turns, grouping, hover, Reduce Motion, 120/300 turns, permission, repeated failures, disposal')
 } finally { await browser.close() }

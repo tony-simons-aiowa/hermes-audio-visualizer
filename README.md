@@ -2,6 +2,8 @@
 
 # Audio Visualizer for Hermes Desktop
 
+**Works in your default agent's chats.** Open a chat on this Mac with the local default agent. Secondary agents and remote machines do not show the rail. Installing the plugin on another agent does not enable audio there.
+
 Play something on your Mac and watch the small bars beside your conversation move with it. The rail appears after four user messages. Hover over a bar to expand it and its neighbors.
 
 ![Audio Visualizer in Hermes Desktop during system playback](docs/rail.png)
@@ -12,12 +14,12 @@ Play something on your Mac and watch the small bars beside your conversation mov
 
 Use the local macOS version of Hermes Desktop 1.1.1 or later, macOS 14.2 or later, and the Xcode Command Line Tools. Check that `xcrun --find swiftc` finds a compiler. The primary agent must run plugins in process because the isolated plugin host cannot stream WebSockets.
 
-1. Install the package in your local Hermes profile. For a local source checkout, copy the package to the profile’s `plugins/audio-visualizer` folder.
+1. Install the package in your local default Hermes profile. For a local source checkout, copy the package to the profile’s `plugins/audio-visualizer` folder.
 2. Run `hermes plugins enable audio-visualizer` and restart the local gateway if requested. In **Hermes Market → Installed → Audio Visualizer**, turn on **Desktop**.
 3. Click the gear beside the plugin name to open **Settings → Plugins → Audio Visualizer**. Turn on **Audio visualizer**. The switch starts off.
-4. Open a chat with a docked composer and at least four user messages. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
+4. Open a default-agent chat with a docked composer and at least four user messages. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
 
-Silence is normal. The bars return to their resting widths until playback resumes. A temporary connection loss leaves your preference intact. Returning to a supported chat reconnects the rail.
+The bars appear when the local audio helper is ready. They stay hidden when Reduce Motion is on, the window is hidden or the helper reports an error. Silence is normal. The bars return to their resting widths until playback resumes. A temporary connection loss leaves your preference intact. Returning to a supported chat reconnects the rail.
 
 **Idle sleep.** Once playback starts, Core Audio can keep your Mac awake. After about 30 seconds with no visible signal, the helper releases its tap and arms a fresh one for the next sound. A tap still waiting for its first audio stays idle. An app that keeps its output stream open can immediately reactivate the tap, even if it sounds quiet. To stop the visualizer completely, turn it off or leave the chat.
 
@@ -29,8 +31,8 @@ The rail uses the active Hermes theme. It lets clicks through to chat. It cannot
 
 ## What runs on your Mac
 
-- The renderer asks Hermes for the current session history to count user messages when a chat opens or its busy state changes. It skips timeline events such as model changes and background completions. It retries failed history reads with increasing delays and keeps only the count and session ID from the response. It saves only the on/off preference.
-- The backend starts an authenticated local Desktop WebSocket. It rejects browser connections, non-loopback peers and connections without a native grant. There is no third-party network service, telemetry, account, API key, model tool or update mechanism.
+- The renderer checks the focused session ID, owner and local connection before requesting the eligible chat’s history to count user messages when a chat opens or its busy state changes. It skips timeline events such as model changes and background completions. It retries failed history reads with increasing delays and keeps only the count and session ID from the response. It saves only the on/off preference.
+- Each eligible Desktop window uses its own authenticated local WebSocket and helper. No audio levels travel over plugin RPC or broadcast events. The backend rejects browser connections, non-loopback peers and connections without a native grant. There is no third-party network service, telemetry, account, API key, model tool or update mechanism.
 - The backend invokes `/usr/bin/swiftc` directly on the included Swift source. It builds a temporary executable once per gateway process, rebuilds it after temporary-file cleanup and runs it while an eligible overlay is listening. No prebuilt executable is distributed.
 - The private Core Audio tap receives system playback from **all applications**, including calls. It never requests the microphone or screen pixels. The helper analyzes 2,048 samples at a time in memory and sends 24 normalized frequency levels. It never stores or uploads audio. No audio samples cross the socket.
 - Hiding the window, switching off the feature, enabling Reduce Motion or leaving the last eligible chat closes the stream. The helper stops on disconnect or gateway exit.
@@ -45,7 +47,7 @@ npm install --prefix work --no-save esbuild playwright react react-dom
 CHROME_CHANNEL=chrome node tests/desktop.mjs
 ```
 
-The Swift self-test uses generated numeric inputs and opens no audio tap. To validate a clean checkout, run `hermes plugins validate . --install-deps --require-sdk` and `hermes plugins doctor . --ci` before adding developer dependencies.
+The Swift tests use synthetic samples and open no audio tap. To validate a clean checkout, run `hermes plugins validate . --install-deps --require-sdk` and `hermes plugins doctor . --ci` before adding developer dependencies.
 
 ## License
 
