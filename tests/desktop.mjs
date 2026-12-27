@@ -35,6 +35,7 @@ const bundle = await build({
     window.render = (sessionId='one') => {
       window.sessionId = sessionId
       window.route.focusedSessionId.set(sessionId)
+      window.route.focusedStoredSessionId.set('stored-'+sessionId)
       root.render(jsx(Overlay, {}))
     }
     createRoot(document.getElementById('settings')).render(jsx(Settings, {}))
@@ -55,15 +56,27 @@ const bundle = await build({
       export const useTheme = () => ({resolvedMode:'dark',renderedMode:useValue(mode)})
       export const ToggleRow = props => jsx('button',{role:'switch',onClick:()=>props.onChange(!props.checked),children:props.description})
       window.historyReads=0
+      window.requests=[]
       window.route={
         focusedSessionOwner:atom({connectionId:'local',profile:'default'}),
-        focusedSessionId:atom(null),connectionId:atom('local')
+        focusedSessionId:atom(null),focusedStoredSessionId:atom(null),connectionId:atom('local')
       }
       export const host = {state:window.route,notify: alert => notices.push(alert.message), request: async (method,args)=>{
-        if(method!=='session.history' || !args.session_id) throw Error('Bad request')
+        if(method!=='session.transcript' || args.session_id!=='stored-'+window.sessionId ||
+            args.limit!==500 || args.order!=='oldest') throw Error('Bad request')
         window.historyReads++
+        requests.push(args)
         if (window.offline) throw Error('Offline')
-        return {messages:window.rows || Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user',text:'Message'}))}
+        const source=window.rows || Array.from({length:turns*2},(_,i)=>({role:i%2?'assistant':'user',text:'Message'}))
+        const reset=!!window.resetNext || !args.cursor
+        window.resetNext=false
+        const offset=reset?0:Number(args.cursor.slice(1))
+        const page=source.slice(offset,offset+args.limit)
+        if (window.pauseAt && window.pauseAt===args.cursor) {
+          window.pauseAt=null
+          await new Promise(resolve=>{window.resumePage=()=>{window.resumePage=null;resolve()}})
+        }
+        return {rows:page,next_cursor:'c'+(offset+page.length),reset}
       }}
       const onActivity = fn => { window.activity=fn; return ()=>{window.activity=null} }
       export const useChatOverlay=()=>({width:780,height:520,composer:{top:window.composerTop ?? 460},scrolledUp:!!window.scrolledUp,
@@ -313,6 +326,60 @@ try {
     assert.equal((await widths()).at(-1),26)
     assert.equal(await page.evaluate(()=>prefs.get('enabled')),true)
   }
+  // A stored chat can have a different id from its active runtime. Only the
+  // final empty page proves the count, even if a page is shorter than 500.
+  const calls = () => page.evaluate(()=>requests.map(r=>[r.session_id,r.cursor]))
+  const turn = () => page.evaluate(()=>{window.busy=!window.busy;render(sessionId)})
+  await page.evaluate(()=>{
+    window.requests=[]
+    window.rows=[
+      ...Array.from({length:498},()=>({role:'assistant'})),
+      {role:'user',text:'Archived question'},
+      {role:'user',display_kind:'model_switch',text:'Event'},
+      {role:'system',row_kind:'compaction',text:'Summary'},
+      {role:'user',display_kind:'process_complete',text:'Event'},
+      ...Array.from({length:5},()=>({role:'user',text:'Question'}))]
+    render('paged')
+  })
+  await check(6,1)
+  assert.deepEqual(await calls(),[['stored-paged',undefined],['stored-paged','c500'],['stored-paged','c507']])
+  await page.evaluate(()=>rows.push({role:'user',text:'New question'},{role:'assistant'}))
+  await turn()
+  await check(7,1)
+  assert.deepEqual((await calls()).slice(3),[['stored-paged','c507'],['stored-paged','c509']])
+  await page.evaluate(()=>{
+    window.rows=[{role:'user',text:'Kept opening'},...Array.from({length:499},()=>({role:'assistant'})),
+      ...Array.from({length:7},()=>({role:'user',text:'Question'}))]
+    window.resetNext=true
+    window.pauseAt='c500'
+  })
+  await turn()
+  await page.waitForFunction(()=>!!window.resumePage)
+  await page.waitForTimeout(50)
+  await check(7,1)
+  await page.evaluate(()=>resumePage())
+  await check(8,1)
+  await page.evaluate(()=>{
+    window.pagedRows=rows
+    window.rows=null
+    window.pauseAt='c500'
+    window.requests=[]
+    window.turns=1100
+    render('huge')
+  })
+  await page.waitForFunction(()=>!!window.resumePage)
+  await check(0,0)
+  await change(5,'small')
+  await check(5,1)
+  await page.evaluate(()=>resumePage())
+  await page.waitForTimeout(80)
+  await check(5,1)
+  assert.deepEqual((await calls()).filter(([id])=>id==='stored-huge').map(([,cursor])=>cursor),[undefined,'c500'])
+  await page.evaluate(()=>{window.rows=pagedRows;render('paged')})
+  await page.waitForFunction(()=>requests.some(r=>r.session_id==='stored-paged'))
+  assert.equal((await calls()).find(([id])=>id==='stored-paged')[1],'c507')
+  await check(8,1)
+  console.log('PASS: stored id, paging, archived notices, growth, cursor reuse, reset without flicker, cancellation and return')
   await page.evaluate(()=>{
     window.rows=[{role:'user',text:'One message'},
       ...['model_switch','process_complete','async_delegation_complete','auto_continue',

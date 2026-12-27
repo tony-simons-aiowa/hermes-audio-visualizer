@@ -102,26 +102,64 @@ function userTurn(row) {
   return text.length > 0 && !/^(?:\[(?:System:|CONTEXT|PRIOR CONTEXT|IMPORTANT: (?:Background|Shell hook wake)|ASYNC DELEGATION|Background process \S+ heartbeat #|Your active task list|Planning state preserved)|Cronjob Response:)/.test(text)
 }
 
-function useTurns(sessionId, busy) {
+function localProfile(connection, owner) {
+  return connection === 'local' && owner?.connectionId === 'local' && owner.profile === 'default'
+}
+
+function useTurns(sessionId, runtimeId, busy, counts) {
   const [result, update] = useState(null)
+  const refresh = useRef(null)
   useEffect(() => {
     if (!sessionId) { update(null); return }
-    let live = true, retry
-    // Count only. No message content is retained or sent to the analyzer.
-    async function refresh(delay) {
+    let live = true, running = false, pending = false, timer
+    let { count = 0, cursor } = counts.get(sessionId) || {}
+    const current = () => live && host.state.focusedStoredSessionId.get() === sessionId &&
+      host.state.focusedSessionId.get() === runtimeId &&
+      localProfile(host.state.connectionId.get(), host.state.focusedSessionOwner.get())
+
+    // Keep one page in flight. The last completed count stays visible even
+    // when a reset makes us walk the whole display transcript again.
+    async function read(delay = 1200) {
+      if (!current() || document.hidden) return
+      if (running) { pending = true; return }
+      running = true
+      clearTimeout(timer)
       try {
-        const history = await host.request('session.history', { session_id: sessionId })
-        if (!live) return
-        const count = history.messages.reduce((n, row) => n + Number(userTurn(row)), 0)
-        update({ sessionId, count })
+        while (current() && !document.hidden) {
+          const page = await host.request('session.transcript', {
+            session_id: sessionId, order: 'oldest', limit: 500, ...(cursor ? { cursor } : {})
+          })
+          if (!current()) return
+          if (!Array.isArray(page.rows) || !page.next_cursor) throw Error('Incomplete transcript page')
+          if (page.reset) count = 0
+          for (const row of page.rows) if (userTurn(row)) count++
+          cursor = page.next_cursor
+          if (!page.rows.length) {
+            if (count !== counts.get(sessionId)?.count) update({ sessionId, count })
+            counts.set(sessionId, { count, cursor })
+            // Catch changes from other windows and compactions without a busy edge.
+            timer = setTimeout(read, pending ? 0 : 8000)
+            break
+          }
+        }
       } catch {
-        if (live) retry = setTimeout(() => refresh(Math.min(delay * 2, 30000)), delay)
+        if (current()) timer = setTimeout(() => read(Math.min(delay * 2, 30000)), delay)
+      } finally {
+        running = pending = false
       }
     }
-    refresh(1200)
-    return () => { live = false; clearTimeout(retry) }
-  }, [sessionId, busy])
-  return result?.sessionId === sessionId ? result.count : 0
+    const request = () => read()
+    refresh.current = request
+    document.addEventListener('visibilitychange', request)
+    return () => {
+      live = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', request)
+      refresh.current = null
+    }
+  }, [sessionId, runtimeId, counts])
+  useEffect(() => { refresh.current?.() }, [sessionId, runtimeId, busy])
+  return result?.sessionId === sessionId ? result.count : counts.get(sessionId)?.count ?? 0
 }
 
 function strength(levels, index, count) {
@@ -310,7 +348,7 @@ function Rail({ chat, count, subscribe, appearance }) {
   })
 }
 
-function Overlay({ enabled, subscribe, appearance }) {
+function Overlay({ enabled, subscribe, appearance, counts }) {
   const chat = useChatOverlay(0)
   const on = useValue(enabled)
   // The socket follows focus, not the window's gateway profile. Require
@@ -318,11 +356,10 @@ function Overlay({ enabled, subscribe, appearance }) {
   const owner = useValue(host.state.focusedSessionOwner)
   const focused = useValue(host.state.focusedSessionId)
   const connection = useValue(host.state.connectionId)
-  const local = connection === 'local' && owner?.connectionId === 'local'
-  const supported = local && owner.profile === 'default' &&
-    chat.focused && focused === chat.sessionId
-  const session = on && supported && !chat.landing && chat.composer.top >= 64 ? chat.sessionId : null
-  const count = useTurns(session, chat.busy)
+  const stored = useValue(host.state.focusedStoredSessionId)
+  const supported = localProfile(connection, owner) && chat.focused && focused && focused === chat.sessionId
+  const session = on && supported && !chat.landing && chat.composer.top >= 64 ? stored : null
+  const count = useTurns(session, focused, chat.busy, counts)
   return session && count >= 4 ? jsx(Rail, { chat, count, subscribe, appearance }, session) : null
 }
 
@@ -409,6 +446,7 @@ function Appearance({ appearance, save }) {
 export default {
   id, name: 'Audio Visualizer',
   register(ctx) {
+    const counts = new Map()
     const enabled = atom(ctx.storage.get('enabled', false) === true)
     const appearance = atom(readAppearance(ctx.storage.get('appearance', null)))
     function save(next) {
@@ -424,10 +462,10 @@ export default {
         return h('div', null, h(ToggleRow, {
           label: 'Audio visualizer', checked: useValue(enabled),
           description: scope + ' ' + (issue || 'Open a local chat with at least four user messages. The bars stay hidden in remote chats and when Reduce Motion is on. Audio stays on this Mac.'),
-          onChange: on => { status.set(null); ctx.storage.set('enabled', on); enabled.set(on) }
+          onChange: on => { if (!on) counts.clear(); status.set(null); ctx.storage.set('enabled', on); enabled.set(on) }
         }), h(Appearance, { appearance, save }))
       }
     })
-    ctx.register({ id: 'rail', area: CHAT_OVERLAY_AREA, render: () => jsx(Overlay, { enabled, subscribe, appearance }) })
+    ctx.register({ id: 'rail', area: CHAT_OVERLAY_AREA, render: () => jsx(Overlay, { enabled, subscribe, appearance, counts }) })
   }
 }

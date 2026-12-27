@@ -29,6 +29,8 @@ The helper checks for a change to the default output or tap sample rate every 75
 
 The rail lets clicks through to chat. It cannot jump to a message, show bookmarks or follow the exact visible message while you scroll. In a long conversation it shows the most recent markers that fit and spreads the full frequency range across them. A floating composer, web session, remote gateway or secondary isolated plugin host cannot provide the complete local overlay and capture path.
 
+**Very large rotated chats.** When compaction starts a new session and the conversation exceeds Hermes’ resume limit (20,000 stored messages by default), the visualizer may be too short. Hermes then returns only the newest segment. This limit does not apply to the default in-place compaction.
+
 ## Bar style and colors
 
 In **Settings → Plugins → Audio Visualizer**, choose a **Bar style**. Changes apply immediately. You can configure the appearance with the switch off. The small samples in Settings use fixed levels and never start capture.
@@ -46,7 +48,7 @@ Click a swatch or enter a six-digit hex color such as `#8250FF` and press Enter.
 
 ## What runs on your Mac
 
-- The renderer checks the focused session ID, owner and local connection before requesting the eligible chat’s history to count user messages when a chat opens or its busy state changes. It skips timeline events such as model changes and background completions. It retries failed history reads with increasing delays and keeps only the count and session ID from the response. Desktop saves the on/off preference, selected bar style and color overrides in plugin storage on this Mac.
+- The renderer checks the focused chat’s owner, session IDs and local connection. It reads the chat’s display transcript in memory, including messages archived by compaction, to count questions. It skips notices such as model changes and background completions. It reads up to 500 rows per request, then follows a cursor for changes on turn transitions and every eight seconds while visible. A reset starts a recount. Only session IDs, counts and cursors are kept in memory between reads. The plugin never logs or saves message text or sends it to the audio helper. Desktop saves the on/off preference, selected bar style and color overrides in plugin storage on this Mac.
 - Each eligible Desktop window uses its own authenticated local WebSocket and helper. No audio levels travel over plugin RPC or broadcast events. The backend rejects browser connections, non-loopback peers and connections without a native grant. There is no third-party network service, telemetry, account, API key, model tool or update mechanism.
 - The backend invokes `/usr/bin/swiftc` directly on the included Swift source. It builds a temporary executable once per gateway process, rebuilds it after temporary-file cleanup and runs it while an eligible overlay is listening. No prebuilt executable is distributed.
 - The private Core Audio tap receives system playback from **all applications**, including calls. It never requests the microphone or screen pixels. The helper analyzes 2,048 samples at a time in memory and sends 24 normalized frequency levels. It never stores or uploads audio. No audio samples cross the socket.
