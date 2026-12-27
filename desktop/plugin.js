@@ -1,4 +1,4 @@
-import { CHAT_OVERLAY_AREA, ToggleRow, atom, host, useChatOverlay, useTheme, useValue } from '@hermes/plugin-sdk'
+import { CHAT_OVERLAY_AREA, ToggleRow, atom, host, useChatOverlay, usePortalShell, useTheme, useValue } from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { jsx } from 'react/jsx-runtime'
 
@@ -158,7 +158,13 @@ function useTurns(sessionId, runtimeId, busy, counts) {
       refresh.current = null
     }
   }, [sessionId, runtimeId, counts])
-  useEffect(() => { refresh.current?.() }, [sessionId, runtimeId, busy])
+  useEffect(() => {
+    // Desktop marks the turn busy just before the question becomes durable.
+    // Give the write time to land. A fast completion refreshes immediately.
+    if (!busy) { refresh.current?.(); return }
+    const timer = setTimeout(() => refresh.current?.(), 200)
+    return () => clearTimeout(timer)
+  }, [sessionId, runtimeId, busy])
   return result?.sessionId === sessionId ? result.count : counts.get(sessionId)?.count ?? 0
 }
 
@@ -205,51 +211,51 @@ function palette(style, overrides, light) {
   return palettes[style].map(([name, dark, day, theme]) => overrides[name] ?? theme ?? (light ? day : dark))
 }
 
-// Every row occupies the original 26 × 10 px footprint. Update existing nodes
+// Anchor the fill, peak dot and first LED at the right. Update existing nodes
 // on audio packets, without re-rendering React or resubscribing the feed.
 function marker(style, colors, key, sample) {
   const [base, end, dot] = colors
   // Lock the row height even when a 4 px LED extends into the surrounding gap.
-  const box = { display: 'flex', alignItems: 'center', position: 'relative', flex: '0 0 2px', minHeight: 0, width: 26 }
+  const box = { display: 'flex', flexDirection: 'row-reverse', alignItems: 'center', position: 'relative', flex: '0 0 2px', minHeight: 0, width: 26 }
   let children
   if (style === 'Classic') {
-    Object.assign(box, { backgroundColor: 'currentColor', transformOrigin: 'left center',
+    Object.assign(box, { backgroundColor: 'currentColor', transformOrigin: 'right center',
       transform: 'scaleX(.230769)', opacity: .4, transition: 'color 80ms ease-out, opacity 80ms ease-out' })
   } else if (style === 'Pearl') {
-    children = jsx('i', { style: { height: 3, borderRadius: 4, background: 'var(--av-focus, ' + base + ')' } })
+    children = jsx('i', { style: { height: 3, borderRadius: 4, background: base } })
   } else if (style === 'Peak') {
     children = [
-      jsx('i', { style: { height: 2, background: 'var(--av-focus, linear-gradient(90deg,' + base + ',' + end + '))', borderRadius: 2 } }, 'fill'),
+      jsx('i', { style: { height: 2, background: 'linear-gradient(270deg,' + base + ',' + end + ')', borderRadius: 2 } }, 'fill'),
       jsx('i', { style: { position: 'absolute', width: 3, height: 3, borderRadius: '50%',
-        background: 'var(--av-focus, ' + dot + ')', boxShadow: '0 0 3.5px ' + dot + '99' } }, 'dot')
+        background: dot, boxShadow: '0 0 3.5px ' + dot + '99' } }, 'dot')
     ]
   } else {
     box.gap = 1
     children = Array.from({ length: 8 }, (_, n) => jsx('i', {
-      style: { width: 2.375, height: 4, borderRadius: .45, background: 'var(--av-focus, ' + (n < 6 ? base : end) + ')' }
+      style: { width: 2.375, height: 4, borderRadius: .45, background: n < 6 ? base : end }
     }, n))
   }
   return jsx('span', { style: box, children, ref: sample == null ? undefined : node => {
-    if (node) paintMarker(node, style, colors, sample, Math.min(1, sample + .22), false, false)
+    if (node) paintMarker(node, style, colors, sample, Math.min(1, sample + .22), false)
   } }, style + key)
 }
 
-function paintMarker(node, style, colors, value, peak, active, focused) {
+function paintMarker(node, style, colors, value, peak, active) {
   const box = node.style
   if (style === 'Classic') {
     box.transform = 'scaleX(' + ((6 + 20 * value) / 26) + ')'
-    box.color = active || focused ? colors[1] : colors[0]
-    box.opacity = focused ? '1' : active ? '.6' : '.4'
+    box.color = active ? colors[1] : colors[0]
+    box.opacity = active ? '.6' : '.4'
     return
   }
   const parts = node.children
   if (style === 'Pearl') {
     parts[0].style.width = 6 + 20 * value + 'px'
-    box.opacity = focused ? 1 : Math.min(1, (active ? .61 : .32) + value * .75)
+    box.opacity = Math.min(1, (active ? .61 : .32) + value * .75)
   } else if (style === 'Peak') {
     parts[0].style.width = 4 + 17.5 * value + 'px'
     parts[0].style.opacity = Math.min(1, (active ? .8 : .42) + value * .98)
-    parts[1].style.left = 5.5 + 17.5 * peak + 'px'
+    parts[1].style.right = 5.5 + 17.5 * peak + 'px'
     parts[1].style.opacity = active ? 1 : Math.min(1, .26 + peak * 1.7)
   } else {
     const lit = 2 + Math.round(6 * value)
@@ -257,9 +263,9 @@ function paintMarker(node, style, colors, value, peak, active, focused) {
       parts[n].style.opacity = n < lit ? Math.min(1, (active ? .73 : .38) + value * .9 + n * .045) : .075
     }
   }
-  if (focused) box.setProperty('--av-focus', primary)
-  else if (box.getPropertyValue('--av-focus')) box.removeProperty('--av-focus')
 }
+
+const pitch = .4375 // rem, matching the Desktop timeline
 
 function Rail({ chat, count, subscribe, appearance }) {
   const { style, colors } = useValue(appearance)
@@ -271,11 +277,22 @@ function Rail({ chat, count, subscribe, appearance }) {
   const refresh = useRef(null)
   const [moving, setMoving] = useState(false)
   const [ready, setReady] = useState(false)
-  const available = Math.min(640, chat.height * .7, chat.composer.top - 16)
-  const visible = moving && ready ? Math.min(count, Math.floor(available / 10)) : 0
-  const height = visible * 10
-  const top = Math.round((chat.composer.top - height) / 2)
-  const left = chat.width >= 640 ? 16 : 4
+  const portal = usePortalShell()
+  const [capacity, setCapacity] = useState(0)
+  const visible = moving && ready ? Math.min(count, capacity) : 0
+  // Measure only our own 3rem box. Its width also tracks root text scaling.
+  // Allocate just the visible bands, even for a many-thousand-turn chat.
+  useLayoutEffect(() => {
+    const element = root.current
+    const measure = () => {
+      const { width, height } = element.getBoundingClientRect()
+      setCapacity(width ? Math.round(height / (width / 3 * pitch)) : 0)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [count])
   useEffect(() => {
     const media = matchMedia('(prefers-reduced-motion: reduce)')
     const refresh = () => setMoving(!media.matches && !document.hidden)
@@ -297,10 +314,9 @@ function Rail({ chat, count, subscribe, appearance }) {
   }, [moving, subscribe])
   useLayoutEffect(() => {
     if (!visible) { motion.current = null; return }
-    let hover = -1
     const nodes = root.current.children
     // A layout or theme change is not an audio frame. Reuse each band's
-    // envelope and hold time, even when the composer changes the row count.
+    // envelope and hold time, even when a resize changes the row count.
     const previous = motion.current?.style === style ? motion.current.rows : null
     const rows = previous?.length === visible ? previous : Array.from({ length: visible }, (_, j) => {
       const prior = previous?.[Math.floor((j + .5) * previous.length / visible)]
@@ -324,26 +340,23 @@ function Rail({ chat, count, subscribe, appearance }) {
             row.peak = Math.max(level, row.peak - (row.age - 3) * .032)
           }
         }
-        const distance = hover < 0 ? Infinity : Math.abs(hover - j)
-        const active = hover < 0 && j === visible - 1 && !chat.scrolledUp
-        const override = [1, .7, .4, .2][distance]
-        paintMarker(nodes[j], style, tones, override ?? row.value, override ?? row.peak, active, distance === 0)
+        const active = j === visible - 1 && !chat.scrolledUp
+        paintMarker(nodes[j], style, tones, row.value, row.peak, active)
       }
     }
     refresh.current = () => paint(true)
     paint(!previous)
-    const unlisten = chat.onActivity(event => {
-      const next = event.type === 'pointer' && event.x >= left && event.x < left + 36 &&
-        event.y >= top && event.y < top + height ? Math.floor((event.y - top) / 10) : -1
-      if (next !== hover) { hover = next; paint() }
-    })
-    return () => { refresh.current = null; unlisten() }
-  }, [chat.onActivity, chat.scrolledUp, height, top, left, visible, style, colors, renderedMode])
+    return () => { refresh.current = null }
+  }, [chat.scrolledUp, visible, style, colors, renderedMode])
+  // Hermes owns hit testing, hover, the active tick, and internal scrolling.
+  // Clip from the top, keeping the bottom row aligned at the end of a chat.
   return jsx('div', {
-    ref: root, 'aria-hidden': true,
-    style: { position: 'absolute', pointerEvents: 'none', left, top, height, width: 36,
-      display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4, overflow: 'hidden',
-      boxSizing: 'border-box', maskImage: count > visible ? 'linear-gradient(transparent, black 40px)' : undefined },
+    ref: root, 'aria-hidden': true, 'data-audio-visualizer': '',
+    style: { position: 'absolute', pointerEvents: 'none', right: portal ? '.375rem' : 0,
+      top: '50%', transform: 'translateY(-50%)', width: '3rem', height: 'min(' + count * pitch + 'rem, 50%)',
+      display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'flex-end',
+      gap: 'calc(' + pitch + 'rem - 2px)', paddingBottom: 'calc(' + pitch / 2 + 'rem - 1px)',
+      paddingRight: '.375rem', overflow: 'hidden', boxSizing: 'border-box' },
     children: Array.from({length: visible}, (_, index) => marker(style, tones, index))
   })
 }
@@ -360,7 +373,7 @@ function Overlay({ enabled, subscribe, appearance, counts }) {
   const supported = localProfile(connection, owner) && chat.focused && focused && focused === chat.sessionId
   const session = on && supported && !chat.landing && chat.composer.top >= 64 ? stored : null
   const count = useTurns(session, focused, chat.busy, counts)
-  return session && count >= 4 ? jsx(Rail, { chat, count, subscribe, appearance }, session) : null
+  return session && count > 0 ? jsx(Rail, { chat, count, subscribe, appearance }, session) : null
 }
 
 function ColorField({ name, color, fallback, onChange }) {
@@ -461,7 +474,7 @@ export default {
         const issue = useValue(status)
         return h('div', null, h(ToggleRow, {
           label: 'Audio visualizer', checked: useValue(enabled),
-          description: scope + ' ' + (issue || 'Open a local chat with at least four user messages. The bars stay hidden in remote chats and when Reduce Motion is on. Audio stays on this Mac.'),
+          description: scope + ' ' + (issue || 'Bars move behind the right-hand timeline from your first question. Use Hermes’ ticks to preview or jump. Remote chats and Reduce Motion hide the visualizer. Audio stays on this Mac.'),
           onChange: on => { if (!on) counts.clear(); status.set(null); ctx.storage.set('enabled', on); enabled.set(on) }
         }), h(Appearance, { appearance, save }))
       }

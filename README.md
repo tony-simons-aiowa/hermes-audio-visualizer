@@ -2,13 +2,13 @@
 
 # Audio Visualizer for Hermes Desktop
 
-**Works only in chats with Hermes' original `default` profile, even if you've set another agent as your default.** Secondary agents and remote machines do not show the rail. Installing the plugin on another agent does not enable audio there.
+**Works only in chats with Hermes' original `default` profile, even if you've set another agent as your default.** The visualizer stays hidden in secondary and remote chats. Installing the plugin on another agent does not enable audio there.
 
-Play something on your Mac and watch the small bars beside your conversation move with it. The rail appears after four user messages. Hover over a bar to expand it and its neighbors.
+Play audio on your Mac to animate the right-hand conversation timeline. The visualizer starts with one bar at your first question and grows with the chat. Hover over a Hermes tick to preview a question, click to jump, or focus the timeline and use the arrow keys and Enter.
 
 ![Audio Visualizer in Hermes Desktop during system playback](docs/rail.png)
 
-*Hermes Desktop 1.1.1 on macOS, captured during live playback in an isolated test chat. The rail shows all 12 user messages, including those above the viewport.*
+*Hermes Desktop 1.1.1 on macOS, captured during live playback in an isolated test chat. Peak shows 12 bars, including questions above the viewport.*
 
 ## Setup
 
@@ -17,7 +17,7 @@ Use the local macOS version of Hermes Desktop 1.1.1 or later, macOS 14.2 or late
 1. Install the package in Hermes' original `default` profile on this Mac. For a local source checkout, copy the package to the profile’s `plugins/audio-visualizer` folder.
 2. Run `hermes plugins enable audio-visualizer` and restart the local gateway if requested. In **Hermes Market → Installed → Audio Visualizer**, turn on **Desktop**.
 3. Click the gear beside the plugin name to open **Settings → Plugins → Audio Visualizer**. Turn on **Audio visualizer**. The switch starts off.
-4. In the original `default` profile, open a chat with a docked composer and at least four user messages. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
+4. In the original `default` profile, open a chat with a docked composer and ask your first question. Allow system audio recording if macOS asks. The first run builds the Swift helper and can take a moment.
 
 The bars appear when the local audio helper is ready. They stay hidden when Reduce Motion is on, the window is hidden or the helper reports an error. Silence is normal. The bars return to their resting widths until playback resumes. A temporary connection loss leaves your preference intact. Returning to a supported chat reconnects the rail.
 
@@ -27,9 +27,15 @@ If the bars stay still during playback, check Reduce Motion and **System Setting
 
 The helper checks for a change to the default output or tap sample rate every 750 ms and rebuilds the tap when either changes. If the new device is unavailable, select a working output and toggle the visualizer off and on.
 
-The rail lets clicks through to chat. It cannot jump to a message, show bookmarks or follow the exact visible message while you scroll. In a long conversation it shows the most recent markers that fit and spreads the full frequency range across them. A floating composer, web session, remote gateway or secondary isolated plugin host cannot provide the complete local overlay and capture path.
+## How the timeline works
 
-**Very large rotated chats.** When compaction starts a new session and the conversation exceeds Hermes’ resume limit (20,000 stored messages by default), the visualizer may be too short. Hermes then returns only the newest segment. This limit does not apply to the default in-place compaction.
+The audio layer sits behind Hermes’ timeline and lets all input pass through. Hermes handles previews, clicks and keyboard navigation. Leave its timeline enabled to keep those controls. The redesigned shell reveals its ticks on hover, focus or scroll. Classic shows them continuously. Disabling the visualizer leaves the built-in timeline unchanged.
+
+The bars represent frequency levels. They grow leftward, one row per question until the rail fills half the chat height. The visible rows then share the full frequency range. Hermes scrolls its own ticks independently, so in very long chats a tick may sit between bars. Follow the tick and its preview to navigate.
+
+- A new bar can appear shortly after its tick while Hermes saves the question. A failed send can leave an unsaved question visible in Desktop. It has no bar until it is saved.
+- Compaction can temporarily duplicate Hermes’ ticks in an open chat. The visualizer keeps one bar per question. Reloading Desktop refreshed the tick list in testing.
+- If compaction rotates to a new session and the conversation exceeds Hermes’ resume limit (20,000 stored messages by default), the audio layer may be too short. Hermes then returns only the newest segment. This limit does not apply to the default in-place compaction.
 
 ## Bar style and colors
 
@@ -48,7 +54,7 @@ Click a swatch or enter a six-digit hex color such as `#8250FF` and press Enter.
 
 ## What runs on your Mac
 
-- The renderer checks the focused chat’s owner, session IDs and local connection. It reads the chat’s display transcript in memory, including messages archived by compaction, to count questions. It skips notices such as model changes and background completions. It reads up to 500 rows per request, then follows a cursor for changes on turn transitions and every eight seconds while visible. A reset starts a recount. Only session IDs, counts and cursors are kept in memory between reads. The plugin never logs or saves message text or sends it to the audio helper. Desktop saves the on/off preference, selected bar style and color overrides in plugin storage on this Mac.
+- The renderer checks the focused chat’s owner, session IDs and local connection. It reads the chat’s display transcript in memory, including messages archived by compaction, to count questions. It skips notices such as model changes and background completions. It requests pages of 500 rows one at a time, then follows a cursor for changes on turn transitions and every eight seconds while visible. Switching chats stops the previous read after any in-flight page. Failed reads retry with increasing delays. A reset starts a recount. Only session IDs, counts and cursors are kept in memory between reads. The plugin never logs or saves message text or sends it to the audio helper. Desktop saves the on/off preference, selected bar style and color overrides in plugin storage on this Mac.
 - Each eligible Desktop window uses its own authenticated local WebSocket and helper. No audio levels travel over plugin RPC or broadcast events. The backend rejects browser connections, non-loopback peers and connections without a native grant. There is no third-party network service, telemetry, account, API key, model tool or update mechanism.
 - The backend invokes `/usr/bin/swiftc` directly on the included Swift source. It builds a temporary executable once per gateway process, rebuilds it after temporary-file cleanup and runs it while an eligible overlay is listening. No prebuilt executable is distributed.
 - The private Core Audio tap receives system playback from **all applications**, including calls. It never requests the microphone or screen pixels. The helper analyzes 2,048 samples at a time in memory and sends 24 normalized frequency levels. It never stores or uploads audio. No audio samples cross the socket.
