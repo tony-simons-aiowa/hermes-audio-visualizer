@@ -47,6 +47,10 @@ In **Settings → Plugins → Audio Visualizer**, choose a **Bar style**. Change
 | Pearl | Rounded bars with a softer falloff | Bars |
 | Peak | Gradient bars with dots that linger at recent peaks | Gradient start, end and dots |
 | Ember | Eight segments that light up in steps | Bars and the two high segments |
+| Prism | Vertical bass-to-treble spectrum with a soft neighbor ripple | Low, mid and high bands |
+| Thermal | Fast-flaring bars that cool down smoothly with amplitude | Cool, warm and hot levels |
+| VFD | Ten fluorescent ticks with a stepped peak-hold rung | Bars and the three peak ticks |
+| Beads | Seven circular dots with a smooth cascading leading bead | Dots and the leading bead |
 
 Click a swatch or enter a six-digit hex color such as `#8250FF` and press Enter. Each style remembers its own colors. Custom colors stay the same in light and dark themes. **Reset colors** restores the selected style’s theme-aware defaults.
 

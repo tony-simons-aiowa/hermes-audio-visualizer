@@ -185,13 +185,34 @@ const palettes = {
   ],
   Pearl: [['Bars', '#d6e8ff', '#2b4a6d']],
   Peak: [['Start', '#824bfd', '#5630c9'], ['End', '#a676ff', '#8850ee'], ['Dots', '#eadbff', '#421592']],
-  Ember: [['Bars', '#ff873e', '#c54a09'], ['Highs', '#ffcd74', '#e1640a']]
+  Ember: [['Bars', '#ff873e', '#c54a09'], ['Highs', '#ffcd74', '#e1640a']],
+  Prism: [['Low', '#ff5e8e', '#d62467'], ['Mid', '#9b6dff', '#6d36e6'], ['High', '#38d9ff', '#0284c7']],
+  Thermal: [['Cool', '#4458e8', '#3730a3'], ['Warm', '#f4513e', '#dc2626'], ['Hot', '#ffe066', '#d97706']],
+  VFD: [['Bars', '#39f3c6', '#0d9488'], ['Peak', '#ff4d6d', '#e11d48']],
+  Beads: [['Dots', '#c8d3e6', '#64748b'], ['Lead', '#ff5c28', '#ea4c1d']]
 }
 const styles = Object.keys(palettes)
+const eased = { Pearl: [.68, .29], Prism: [.62, .34], Thermal: [.78, .21], Beads: [.74, .35] }
 const hex = /^#[0-9a-f]{6}$/i
 const primary = 'var(--ui-text-primary, currentColor)'
 const secondary = 'var(--ui-text-secondary, currentColor)'
 const stroke = 'var(--ui-stroke-secondary, #8885)'
+
+function rgb(value) {
+  const n = parseInt(value.slice(1), 16)
+  return [n >> 16 & 255, n >> 8 & 255, n & 255]
+}
+
+function mix(a, b, t) {
+  const c = Math.max(0, Math.min(1, t))
+  const [r1, g1, b1] = rgb(a), [r2, g2, b2] = rgb(b)
+  return 'rgb(' + Math.round(r1 + (r2 - r1) * c) + ', ' + Math.round(g1 + (g2 - g1) * c) + ', ' + Math.round(b1 + (b2 - b1) * c) + ')'
+}
+
+function mix3(a, b, c, t) {
+  const u = Math.max(0, Math.min(1, t))
+  return u <= .5 ? mix(a, b, u * 2) : mix(b, c, (u - .5) * 2)
+}
 
 function readAppearance(saved) {
   const colors = {}
@@ -213,7 +234,7 @@ function palette(style, overrides, light) {
 
 // Anchor the fill, peak dot and first LED at the right. Update existing nodes
 // on audio packets, without re-rendering React or resubscribing the feed.
-function marker(style, colors, key, sample) {
+function marker(style, colors, key, sample, total, light) {
   const [base, end, dot] = colors
   // Lock the row height even when a 4 px LED extends into the surrounding gap.
   const box = { display: 'flex', flexDirection: 'row-reverse', alignItems: 'center', position: 'relative', flex: '0 0 2px', minHeight: 0, width: 26 }
@@ -229,18 +250,34 @@ function marker(style, colors, key, sample) {
       jsx('i', { style: { position: 'absolute', width: 3, height: 3, borderRadius: '50%',
         background: dot, boxShadow: '0 0 3.5px ' + dot + '99' } }, 'dot')
     ]
-  } else {
+  } else if (style === 'Ember') {
     box.gap = 1
     children = Array.from({ length: 8 }, (_, n) => jsx('i', {
       style: { width: 2.375, height: 4, borderRadius: .45, background: n < 6 ? base : end }
     }, n))
+  } else if (style === 'Prism') {
+    const rowColor = mix3(base, end, dot, total > 1 ? key / (total - 1) : .5)
+    children = jsx('i', { style: { height: 2.5, borderRadius: 4, background: rowColor,
+      boxShadow: light ? 'none' : '0 0 4px ' + rowColor.replace('rgb(', 'rgba(').replace(')', ', .45)') } })
+  } else if (style === 'Thermal') {
+    children = jsx('i', { style: { height: 2.5, borderRadius: '2px .75px .75px 2px', background: base } })
+  } else if (style === 'VFD') {
+    box.gap = 1.1
+    children = Array.from({ length: 10 }, (_, n) => jsx('i', {
+      style: { width: 1.5, height: 3.5, borderRadius: .4, background: n < 7 ? base : end }
+    }, n))
+  } else {
+    box.gap = 1.2
+    children = Array.from({ length: 7 }, (_, n) => jsx('i', {
+      style: { width: 2.6, height: 2.6, borderRadius: '50%', background: base, transformOrigin: 'center' }
+    }, n))
   }
   return jsx('span', { style: box, children, ref: sample == null ? undefined : node => {
-    if (node) paintMarker(node, style, colors, sample, Math.min(1, sample + .22), false)
+    if (node) paintMarker(node, style, colors, sample, Math.min(1, sample + .22), false, light)
   } }, style + key)
 }
 
-function paintMarker(node, style, colors, value, peak, active) {
+function paintMarker(node, style, colors, value, peak, active, light) {
   const box = node.style
   if (style === 'Classic') {
     box.transform = 'scaleX(' + ((6 + 20 * value) / 26) + ')'
@@ -257,10 +294,64 @@ function paintMarker(node, style, colors, value, peak, active) {
     parts[0].style.opacity = Math.min(1, (active ? .8 : .42) + value * .98)
     parts[1].style.right = 5.5 + 17.5 * peak + 'px'
     parts[1].style.opacity = active ? 1 : Math.min(1, .26 + peak * 1.7)
-  } else {
+  } else if (style === 'Ember') {
     const lit = 2 + Math.round(6 * value)
     for (let n = 0; n < 8; n++) {
       parts[n].style.opacity = n < lit ? Math.min(1, (active ? .73 : .38) + value * .9 + n * .045) : .075
+    }
+  } else if (style === 'Prism') {
+    parts[0].style.width = 5 + 21 * value + 'px'
+    box.opacity = Math.min(1, (active ? .72 : .38) + value * .72)
+  } else if (style === 'Thermal') {
+    const [cool, warm, hot] = colors
+    const tip = mix3(cool, warm, hot, value)
+    parts[0].style.width = 5 + 21 * value + 'px'
+    parts[0].style.background = value > .04 ? 'linear-gradient(270deg,' + cool + ',' + tip + ')' : cool
+    parts[0].style.boxShadow = !light && value > .55
+      ? '0 0 5px ' + tip.replace('rgb(', 'rgba(').replace(')', ',' + ((value - .55) / .45 * .55).toFixed(2) + ')')
+      : 'none'
+    box.opacity = Math.min(1, (active ? .78 : .44) + value * .65)
+  } else if (style === 'VFD') {
+    const [bars, peakCol] = colors
+    const lit = 2 + Math.round(8 * value)
+    const peakIdx = peak > .06 ? Math.min(9, 1 + Math.round(8 * peak)) : -1
+    const unlit = light ? .11 : .09
+    for (let n = 0; n < 10; n++) {
+      const seg = parts[n].style
+      const col = n < 7 ? bars : peakCol
+      if (n < lit) {
+        seg.opacity = Math.min(1, (active ? .85 : .56) + value * .45 + n * .03)
+        seg.boxShadow = light ? 'none' : '0 0 3.5px ' + col + '88'
+      } else if (n === peakIdx) {
+        seg.opacity = .92
+        seg.boxShadow = light ? 'none' : '0 0 4.5px ' + col + 'bb'
+      } else {
+        seg.opacity = unlit
+        seg.boxShadow = 'none'
+      }
+    }
+  } else {
+    const [dots, lead] = colors
+    const exact = 1.4 + 5.6 * value
+    const full = Math.floor(exact)
+    const frac = exact - full
+    const leadIdx = Math.min(6, Math.max(0, Math.round(exact) - 1))
+    for (let n = 0; n < 7; n++) {
+      const dot = parts[n].style
+      const isLead = n === leadIdx && (value > .06 || active)
+      if (n < full) {
+        dot.background = isLead ? lead : dots
+        dot.opacity = isLead ? 1 : Math.min(.92, (active ? .68 : .45) + value * .48)
+        dot.transform = isLead ? 'scale(1.18)' : 'scale(1)'
+      } else if (n === full && frac > .08) {
+        dot.background = isLead ? lead : dots
+        dot.opacity = Math.min(1, .14 + frac * (isLead ? .86 : .65))
+        dot.transform = 'scale(' + (isLead ? .88 + frac * .3 : .82 + frac * .18).toFixed(2) + ')'
+      } else {
+        dot.background = dots
+        dot.opacity = light ? .12 : .1
+        dot.transform = 'scale(.82)'
+      }
     }
   }
 }
@@ -270,7 +361,8 @@ const pitch = .4375 // rem, matching the Desktop timeline
 function Rail({ chat, count, subscribe, appearance }) {
   const { style, colors } = useValue(appearance)
   const { renderedMode } = useTheme()
-  const tones = palette(style, colors[style], renderedMode === 'light')
+  const light = renderedMode === 'light'
+  const tones = palette(style, colors[style], light)
   const root = useRef(null)
   const motion = useRef(null)
   const last = useRef(null)
@@ -324,11 +416,16 @@ function Rail({ chat, count, subscribe, appearance }) {
     })
     motion.current = { style, rows }
     function paint(advance = false) {
+      const raw = Array.from({ length: visible }, (_, j) => strength(last.current, j, visible))
       for (let j = 0; j < visible; j++) {
         const row = rows[j]
-        const level = strength(last.current, j, visible)
-        if (style === 'Pearl' && last.current) {
-          if (advance) row.value += (level - row.value) * (level > row.value ? .68 : .29)
+        let level = raw[j]
+        if (style === 'Prism' && last.current && visible > 2) {
+          level = .2 * (raw[j - 1] ?? level) + .6 * level + .2 * (raw[j + 1] ?? level)
+        }
+        const curve = eased[style]
+        if (curve && last.current) {
+          if (advance) row.value += (level - row.value) * (level > row.value ? curve[0] : curve[1])
         } else {
           row.value = level
         }
@@ -339,9 +436,16 @@ function Rail({ chat, count, subscribe, appearance }) {
           } else if (++row.age > 3) {
             row.peak = Math.max(level, row.peak - (row.age - 3) * .032)
           }
+        } else if (style === 'VFD' && advance) {
+          if (!last.current || level >= row.peak) {
+            row.peak = level
+            row.age = 0
+          } else if (++row.age > 5 && row.age % 2 === 0) {
+            row.peak = Math.max(level, row.peak - .125)
+          }
         }
         const active = j === visible - 1 && !chat.scrolledUp
-        paintMarker(nodes[j], style, tones, row.value, row.peak, active)
+        paintMarker(nodes[j], style, tones, row.value, row.peak, active, light)
       }
     }
     refresh.current = () => paint(true)
@@ -357,7 +461,7 @@ function Rail({ chat, count, subscribe, appearance }) {
       display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'flex-end',
       gap: 'calc(' + pitch + 'rem - 2px)', paddingBottom: 'calc(' + pitch / 2 + 'rem - 1px)',
       paddingRight: '.375rem', overflow: 'hidden', boxSizing: 'border-box' },
-    children: Array.from({length: visible}, (_, index) => marker(style, tones, index))
+    children: Array.from({length: visible}, (_, index) => marker(style, tones, index, null, visible, light))
   })
 }
 
@@ -432,16 +536,17 @@ function Appearance({ appearance, save }) {
         color: selected ? primary : secondary, fontSize: 13, fontWeight: selected ? 600 : 450,
         background: selected ? 'color-mix(in srgb, var(--ui-accent, currentColor) 7%, transparent)' : 'transparent' }
     }, h('span', { 'aria-hidden': true, style: { display: 'flex', flexDirection: 'column', gap: 7, height: 47 } },
-      [.27, .72, 1, .46, .12, .58].map((value, i) => marker(name, tones, i, value))), name)
+      [.27, .72, 1, .46, .12, .58].map((value, i, all) => marker(name, tones, i, value, all.length, light))), name)
   }
 
   return h('div', { style: { display: 'grid', gap: 12, marginTop: 20 } },
     h('div', { style: heading }, 'Bar style'),
-    h('div', { role: 'group', 'aria-label': 'Bar style',
-      style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(176px, 100%), 1fr))', gap: 8 } },
-      [0, 2].map(start => h('div', { key: start,
+    h('div', { role: 'group', 'aria-label': 'Bar style', style: { display: 'grid', gap: 8 } },
+      [0, 4].map(row => h('div', { key: row,
+        style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(176px, 100%), 1fr))', gap: 8 }
+      }, [row, row + 2].map(start => h('div', { key: start,
         style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }
-      }, styles.slice(start, start + 2).map(styleButton)))),
+      }, styles.slice(start, start + 2).map(styleButton)))))),
     h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 10 } },
       h('div', { style: heading }, style + ' colors'),
       h('button', { type: 'button', disabled: !hasColors, onClick: () => update({}),
