@@ -1,6 +1,6 @@
 name: audio-visualizer
 label: Audio Visualizer
-version: "1.0.0"
+version: "1.1.0"
 description: Animate a slim rail beside Hermes Desktop conversations with the audio playing on your Mac.
 author: Tony Simons
 requires_hermes: ">=1.1.1"
